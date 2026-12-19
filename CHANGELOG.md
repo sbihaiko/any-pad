@@ -5,6 +5,12 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.11-beta (19 December 2026 / 19 diciembre 2026)
+
+The console user of each pad is shown: in the log (`bound to user 0x… "Name"`, `users: 0x… is "Name"`), in `/api/state` (`pads[].user` and `users`) and on the page (next to the pad's address).
+
+Se muestra el usuario de la consola de cada mando: en el registro (`bound to user 0x… "Nombre"`, `users: 0x… is "Nombre"`), en `/api/state` (`pads[].user` y `users`) y en la página (junto a la dirección del mando).
+
 ## 0.9.10-beta (19 December 2026 / 19 diciembre 2026)
 
 Fix: a new pad was bound to the user chosen at start-up, not to the user on the screen when the pad connected, so `logout_on_pad_off` signed out the wrong user after a user switch. The user is now chosen again for every new pad (foreground user, or `bind_user`).

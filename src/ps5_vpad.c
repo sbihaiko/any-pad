@@ -69,6 +69,7 @@ int32_t sceUserServiceGetInitialUser(int32_t *user);
 int32_t sceUserServiceGetForegroundUser(int32_t *user);
 int32_t sceUserServiceGetLoginUserIdList(int32_t list[4]);
 int32_t sceUserServiceLogout(int32_t user);
+int32_t sceUserServiceGetUserName(int32_t user, char *name, size_t size);
 int32_t scePadInit(void);
 int32_t scePadSetProcessPrivilege(int32_t privilege);
 int32_t scePadGetHandle(int32_t user, int32_t type, int32_t index);
@@ -317,6 +318,12 @@ static int32_t main_user(void)
         log_line("users: initial %#x, foreground %#x, signed in %#x %#x %#x %#x%s%s", (unsigned)init,
                  (unsigned)fore, (unsigned)login[0], (unsigned)login[1], (unsigned)login[2],
                  (unsigned)login[3], want[0] ? ", bind_user=" : "", want);
+        for (i = 0; i < 4; i++) {
+            char nm[40];
+            if (login[i] == -1 || login[i] == 0) continue;
+            vpad_user_name(login[i], nm, sizeof nm);
+            log_line("users: %#x is \"%s\"%s", (unsigned)login[i], nm, login[i] == fore ? " (foreground)" : "");
+        }
     }
     return vpad_choose_user(login, init, fore, want);
 }
@@ -508,8 +515,12 @@ static void finish_identification(long now)
     }
     r = g_bind(v->dev, g_user);
     if (r == 0) v->user = g_user;
-    log_line("slot %d: device %#llx bound to user %#x: %#x", slot, (unsigned long long)v->dev,
-             (unsigned)g_user, (unsigned)r);
+    {
+        char nm[40];
+        vpad_user_name(g_user, nm, sizeof nm);
+        log_line("slot %d: device %#llx bound to user %#x \"%s\": %#x", slot, (unsigned long long)v->dev,
+                 (unsigned)g_user, nm, (unsigned)r);
+    }
     if (r == (int32_t)0x809b0081) g_user = -1;          /* not signed in: choose again next time */
     if (r != 0) {
         scePadVirtualDeviceDeleteDevice(v->handle);     /* ours, identified */
@@ -631,6 +642,33 @@ int vpad_login_list(int32_t login[4])
     return sceUserServiceGetLoginUserIdList(login) == 0;
 }
 
+/* The console name of a user, with anything that would break JSON or a log line
+ * turned into a space. "" when the console does not say. */
+void vpad_user_name(int32_t user, char *out, size_t max)
+{
+    size_t i;
+
+    if (!max) return;
+    out[0] = 0;
+    if (user == -1 || user == 0 || sceUserServiceGetUserName(user, out, max) != 0) {
+        out[0] = 0;
+        return;
+    }
+    out[max - 1] = 0;
+    for (i = 0; out[i]; i++)
+        if ((unsigned char)out[i] < 0x20 || out[i] == '"' || out[i] == '\\') out[i] = ' ';
+}
+
+void vpad_users_poll(void)
+{
+    (void)main_user();                      /* it logs when the list or the foreground user changes */
+}
+
+int vpad_foreground_user(int32_t *user)
+{
+    return sceUserServiceGetForegroundUser(user) == 0;
+}
+
 int32_t vpad_slot_user(int slot)
 {
     if (slot < 0 || slot >= HOST_MAX_PADS || g_slot[slot].st != VP_READY) return -1;
@@ -660,7 +698,11 @@ void vpad_owner_left(int slot)
     for (i = 0; i < 4; i++) if (login[i] == id) break;
     if (i == 4) return;                     /* already signed out */
     r = sceUserServiceLogout(id);
-    log_line("slot %d: pad left, logout user %#x: %#x", slot, (unsigned)id, (unsigned)r);
+    {
+        char nm[40];
+        vpad_user_name(id, nm, sizeof nm);
+        log_line("slot %d: pad left, logout user %#x \"%s\": %#x", slot, (unsigned)id, nm, (unsigned)r);
+    }
     vpad_user_gone(id);
 }
 

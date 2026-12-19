@@ -44,7 +44,11 @@ int     vpad_login_list(int32_t login[4]);
 /* The user a live virtual pad is bound to; -1 if the slot has none. */
 int32_t vpad_slot_user(int slot);
 /* The user signed out: the next pad picks the user again. */
+#include <stddef.h>
 void    vpad_user_gone(int32_t user);
+void    vpad_users_poll(void);           /* logs the signed-in users when they change */
+int     vpad_foreground_user(int32_t *user);
+void    vpad_user_name(int32_t user, char *out, size_t max);   /* "" if unknown */
 void    vpad_owner_left(int slot);       /* signs out the pad's user; before vpad_remove */
 
 /* The user's own DualSense, read only. Returns 0 if it cannot be read;

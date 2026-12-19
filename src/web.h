@@ -41,6 +41,10 @@ typedef struct {
     /* Sets it ("l1+l2+options"), removes it ("none"), or suspends it while
      * the user picks a new one ("capture"). Returns 1 if done. */
     int (*ps_combo_set)(int slot, const char *text);
+    /* The console user pad `slot` is bound to, as text ("Nell (10993c69)"), "" if none. NULL: not available. */
+    void (*pad_user)(int slot, char *out, size_t max);
+    /* The signed-in users as a JSON array: [{"id":"..","name":"..","foreground":true}]. NULL: not available. */
+    void (*users_json)(char *out, size_t max);
 } web_cfg;
 
 /* Listens on `port` on every interface. Returns NULL if it cannot. */

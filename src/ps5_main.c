@@ -157,6 +157,39 @@ static void on_state(void *ud, int slot, const pad_state *st)
     vpad_update(slot, st);
 }
 
+static void web_pad_user(int slot, char *out, size_t max)
+{
+    char nm[40];
+    int32_t u = vpad_slot_user(slot);
+
+    out[0] = 0;
+    if (u == -1) return;
+    vpad_user_name(u, nm, sizeof nm);
+    snprintf(out, max, "%s (%x)", nm[0] ? nm : "?", (unsigned)u);
+}
+
+/* The signed-in users, to show who a pad can belong to. */
+static void web_users_json(char *out, size_t max)
+{
+    int32_t login[4], fore = -1;
+    size_t n = 0;
+    int i, first = 1;
+
+    out[0] = 0;
+    if (!vpad_login_list(login)) return;
+    vpad_foreground_user(&fore);
+    n += (size_t)snprintf(out + n, max - n, "[");
+    for (i = 0; i < 4 && n + 90 < max; i++) {
+        char nm[40];
+        if (login[i] == -1 || login[i] == 0) continue;
+        vpad_user_name(login[i], nm, sizeof nm);
+        n += (size_t)snprintf(out + n, max - n, "%s{\"id\":\"%x\",\"name\":\"%s\",\"foreground\":%s}",
+                              first ? "" : ",", (unsigned)login[i], nm, login[i] == fore ? "true" : "false");
+        first = 0;
+    }
+    snprintf(out + n, max - n, "]");
+}
+
 static void web_ps_combo_get(int slot, char *out, size_t max)
 {
     out[0] = 0;
@@ -303,6 +336,7 @@ int main(void)
     const char *why = "stop requested";
     long last_power = 0, last_net = 0, last_user = 0;
     userwatch uw[HOST_MAX_PADS];
+    long last_users_poll = 0;
     int disconnect_on_logout = userwatch_setting_load("/data/anypad/settings.txt");
     g_logout_on_pad_off = userwatch_flag("/data/anypad/settings.txt", "logout_on_pad_off", 1);
 
@@ -346,6 +380,8 @@ int main(void)
     wc.lang = ui_language_tag(g_lang_code);
     wc.press_ps = web_press_ps;
     wc.ps_combo_get = web_ps_combo_get;
+    wc.pad_user = web_pad_user;
+    wc.users_json = web_users_json;
     wc.ps_combo_set = web_ps_combo_set;
     log_line("ps combos: %d model(s) with a PS combination", pscombo_load(PSCOMBO_PATH));
     g_web = web_start(&wc, WEB_PORT);
@@ -425,6 +461,12 @@ int main(void)
                 notify(TR("AnyPad PS5: parado por el modo reposo.\nLanzalo de nuevo al despertar", "AnyPad PS5: stopped by rest mode.\nRun it again after waking up"));
                 break;
             }
+        }
+
+        /* Who is signed in, logged whenever it changes (the page reads it live). */
+        if (g_vpad_ok && now - last_users_poll >= 2000) {
+            last_users_poll = now;
+            vpad_users_poll();
         }
 
         /* A pad whose user signed out is disconnected (it stays paired). Main loop only. */
