@@ -5,6 +5,12 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.8-beta (19 December 2026 / 19 diciembre 2026)
+
+Fix: a pad was not bound after the person switched console user. AnyPad kept the user it chose at start-up and the bind failed with `USER_NOT_LOGIN` (0x809b0081). It now checks the signed-in list before each bind, and forgets the user when the console says it is not signed in.
+
+Corrección: un mando no se asociaba tras cambiar de usuario en la consola. AnyPad conservaba el usuario elegido al arrancar y la asociación fallaba con `USER_NOT_LOGIN` (0x809b0081). Ahora comprueba la lista de usuarios con sesión antes de cada asociación y olvida al usuario si la consola dice que no tiene sesión.
+
 ## 0.9.7-beta (19 December 2026 / 19 diciembre 2026)
 
 New opt-in setting `logout_on_pad_off` (default off). When on, AnyPad signs the console user out when the pad bound to that user disconnects (switched off, out of range, or disconnected by `disconnect_on_logout`), unless another live pad uses the same user. The user is signed out even if it is the only one signed in. Regression test: `tests/test_userwatch.c` (the flag reader) and `tests/test_vpad.c`.

@@ -440,6 +440,17 @@ static void start_identification(int slot)
     int32_t r;
     int i;
 
+    if (g_user != -1) {                         /* the person may have switched user since */
+        int32_t login[4];
+        int k, here = 0;
+        if (sceUserServiceGetLoginUserIdList(login) == 0) {
+            for (k = 0; k < 4; k++) if (login[k] == g_user) here = 1;
+            if (!here) {
+                log_line("slot %d: user %#x is no longer signed in, choosing again", slot, (unsigned)g_user);
+                g_user = -1;
+            }
+        }
+    }
     if (g_user == -1) g_user = main_user();     /* signed in since */
     if (g_user == -1) {
         log_line("slot %d: nobody signed in, no virtual pad", slot);
@@ -503,6 +514,7 @@ static void finish_identification(long now)
     if (r == 0) v->user = g_user;
     log_line("slot %d: device %#llx bound to user %#x: %#x", slot, (unsigned long long)v->dev,
              (unsigned)g_user, (unsigned)r);
+    if (r == (int32_t)0x809b0081) g_user = -1;          /* not signed in: choose again next time */
     if (r != 0) {
         scePadVirtualDeviceDeleteDevice(v->handle);     /* ours, identified */
         v->st = VP_FAILED;
