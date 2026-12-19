@@ -81,6 +81,9 @@ int  host_pad_get(const host_t *h, int slot, pad_info *info, pad_state *st);
 /* Forgets a paired pad: disconnects it if linked and drops its keys.
  * Returns 0 if it was not paired. */
 int  host_forget(host_t *h, const unsigned char addr[6]);
+/* Drops a connected pad's link; the pairing stays. Call from the main loop
+ * only. Returns 1 if the disconnect started. */
+int  host_disconnect_slot(host_t *h, int slot, const char *why);
 /* Forgets every paired pad (a clean session). Returns how many. */
 int  host_forget_all(host_t *h);
 

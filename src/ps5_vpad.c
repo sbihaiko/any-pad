@@ -106,6 +106,7 @@ typedef struct {
     int remove_when_found;      /* removed while being identified */
     int32_t handle;
     uint64_t dev;
+    int32_t user;               /* the user the virtual pad was bound to */
     pad_state last;             /* the pad's latest state, resent while PS is held from the menu */
     long ps_until;              /* ms; PS is added to the frames until then (0: not held) */
     int ps_active;              /* a frame with PS went out and the release is still to be sent */
@@ -498,6 +499,7 @@ static void finish_identification(long now)
         return;
     }
     r = g_bind(v->dev, g_user);
+    if (r == 0) v->user = g_user;
     log_line("slot %d: device %#llx bound to user %#x: %#x", slot, (unsigned long long)v->dev,
              (unsigned)g_user, (unsigned)r);
     if (r != 0) {
@@ -610,6 +612,27 @@ static void ps_tick(long now)
         send_frame(i, &v->last);
         if (!v->ps_until) v->ps_active = 0;
     }
+}
+
+int vpad_login_list(int32_t login[4])
+{
+    int i;
+
+    for (i = 0; i < 4; i++) login[i] = -1;
+    return sceUserServiceGetLoginUserIdList(login) == 0;
+}
+
+int32_t vpad_slot_user(int slot)
+{
+    if (slot < 0 || slot >= HOST_MAX_PADS || g_slot[slot].st != VP_READY) return -1;
+    return g_slot[slot].user;
+}
+
+void vpad_user_gone(int32_t user)
+{
+    if (g_user != user) return;
+    g_user = -1;                            /* the next pad chooses again */
+    vpad_close_physical();                  /* and the hotkey reads that user's pad afresh, not the signed-out one */
 }
 
 /* Removes only what this instance created and identified. */

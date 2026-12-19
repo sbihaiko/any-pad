@@ -42,6 +42,7 @@
 #include "ps5_apps.h"
 #include "ps5_sysinfo.h"
 #include "ps5_vpad.h"
+#include "userwatch.h"
 #include "util.h"
 #include "version.h"
 #include "web.h"
@@ -297,8 +298,11 @@ int main(void)
     web_cfg wc;
     char ip[16], url[64];
     const char *why = "stop requested";
-    long last_power = 0, last_net = 0;
+    long last_power = 0, last_net = 0, last_user = 0;
+    userwatch uw[HOST_MAX_PADS];
+    int disconnect_on_logout = userwatch_setting_load("/data/anypad/settings.txt");
 
+    memset(uw, 0, sizeof uw);
     mkdir(STATE_DIR, 0755);
     log_open(LOG_PATH);
     log_line("AnyPad PS5 %s (build %s)", ANYPAD_VERSION, ANYPAD_BUILD_ID);
@@ -416,6 +420,28 @@ int main(void)
                 why = "rest mode";
                 notify(TR("AnyPad PS5: parado por el modo reposo.\nLanzalo de nuevo al despertar", "AnyPad PS5: stopped by rest mode.\nRun it again after waking up"));
                 break;
+            }
+        }
+
+        /* A pad whose user signed out is disconnected (it stays paired). Main loop only. */
+        if (disconnect_on_logout && g_host && g_vpad_ok && now - last_user >= 1000) {
+            int32_t login[4];
+            int ok = vpad_login_list(login), k;
+
+            last_user = now;
+            for (k = 0; k < HOST_MAX_PADS; k++) {
+                int32_t u = vpad_slot_user(k);
+                pad_info pi;
+                pad_state ps;
+
+                if (!userwatch_step(&uw[k], u, login, 4, ok)) continue;
+                if (!host_pad_get(g_host, k, &pi, &ps)) continue;
+                /* Only a disconnect that was really sent is logged and counts: a pad that is not
+                 * connected or is already closing is left alone and judged again 3 s later. */
+                if (!host_disconnect_slot(g_host, k, "user signed out")) continue;
+                log_line("slot %d: user %#x signed out, disconnecting pad %02X:%02X:%02X:%02X:%02X:%02X", k,
+                         (unsigned)u, pi.addr[5], pi.addr[4], pi.addr[3], pi.addr[2], pi.addr[1], pi.addr[0]);
+                vpad_user_gone(u);
             }
         }
 

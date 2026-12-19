@@ -5,6 +5,12 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.6-beta (19 December 2026 / 19 diciembre 2026)
+
+New opt-in setting `disconnect_on_logout` (default off). When on, AnyPad disconnects the virtual pad when the user that owns it signs out of the console. Regression test: `tests/test_userwatch.c`; it fails without this change.
+
+Nuevo ajuste opcional `disconnect_on_logout` (desactivado por defecto). Si está activado, AnyPad desconecta el mando virtual cuando el usuario que lo posee cierra la sesión en la consola. Prueba de regresión: `tests/test_userwatch.c`; falla sin este cambio.
+
 ## 0.9.5-beta (14 October 2026 / 14 octubre 2026)
 
 The same program as 0.9.1-beta; only the version number changes. What is new is that **the whole source code is public** (GPL-3.0-or-later), with `AI-WORKFLOW.md` (how to work on AnyPad with an AI assistant: connect to the running program, watch the log in real time, change live settings, add a controller, test it and report it), `tools/live.sh` (the commands to talk to AnyPad over the local network) and an issue template for controller reports. Not in the source tree: the internal notes, the old ELFs and the icon tools.

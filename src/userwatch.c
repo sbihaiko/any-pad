@@ -1,0 +1,45 @@
+#include "userwatch.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int userwatch_step(userwatch *w, int32_t bound, const int32_t *login, int n, int list_ok)
+{
+    int i;
+
+    if (bound == -1 || !list_ok) {      /* nothing to judge: never guess from a failed read */
+        w->absent = 0;
+        return 0;
+    }
+    for (i = 0; i < n; i++)
+        if (login[i] != -1 && login[i] != 0 && (uint32_t)login[i] == (uint32_t)bound) {
+            w->absent = 0;
+            return 0;
+        }
+    if (++w->absent < USERWATCH_CHECKS) return 0;
+    w->absent = 0;
+    return 1;
+}
+
+int userwatch_setting_load(const char *path)
+{
+    char line[128];
+    int v = 0;
+    FILE *f = fopen(path, "r");
+
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "disconnect_on_logout", 20) != 0) continue;
+        p += 20;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p != '=') continue;
+        p++;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '0' || *p == '1') v = *p - '0';
+    }
+    fclose(f);
+    return v;
+}

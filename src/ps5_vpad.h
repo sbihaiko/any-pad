@@ -39,6 +39,13 @@ void vpad_update(int slot, const pad_state *st);
 int  vpad_press_ps(int slot, int ms);
 void vpad_remove(int slot);
 
+/* Signed-in users (1: read; the list holds -1 or 0 for empty entries). */
+int     vpad_login_list(int32_t login[4]);
+/* The user a live virtual pad is bound to; -1 if the slot has none. */
+int32_t vpad_slot_user(int slot);
+/* The user signed out: the next pad picks the user again. */
+void    vpad_user_gone(int32_t user);
+
 /* The user's own DualSense, read only. Returns 0 if it cannot be read;
  * vpad_physical_error() then says why (a libScePad error, or 0xFFFF0001 not
  * ready, 0xFFFF0002 no pad connected, 0xFFFF0003 the system has the input, 0xFFFF0004
