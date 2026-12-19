@@ -105,10 +105,11 @@ static int g_bt_plain_creds;            /* the chip answered only without raised
  * Bluetooth chip, and the console's DualSense cannot reconnect. If the
  * goodbye takes too long, leave at once; the kernel frees the transfers. */
 #define T_STOP_MAX_S 10
+static int g_keep_pairs = 1;            /* keep_pairs: paired pads are kept between runs */
 static void on_stop_timeout(int sig)
 {
     (void)sig;
-    unlink(DB_PATH);                    /* nothing of this session is kept */
+    if (!g_keep_pairs) unlink(DB_PATH); /* nothing of this session is kept */
     _exit(0);
 }
 
@@ -224,11 +225,12 @@ static int web_press_ps(int slot)
 }
 
 static int g_logout_on_pad_off;
+static int g_closing;                   /* AnyPad itself drops the pads: nobody switched one off */
 
 static void on_disconnect(void *ud, int slot)
 {
     (void)ud;
-    if (g_logout_on_pad_off) vpad_owner_left(slot);
+    if (g_logout_on_pad_off && !g_closing) vpad_owner_left(slot);
     vpad_remove(slot);
     notify(TR("AnyPad PS5: mando %d desconectado", "AnyPad PS5: controller %d disconnected"), slot + 1);
 }
@@ -303,7 +305,9 @@ static void bt_try(long now)
 static void bt_lost(const char *why)
 {
     log_line("Bluetooth lost: %s", why);
+    g_closing = 1;                      /* the users stay signed in */
     host_close(g_host);                 /* drops every pad and its virtual pad */
+    g_closing = 0;
     g_host = NULL;
     g_bt_state = WEB_BT_FAILED;
     snprintf(g_bt_reason, sizeof g_bt_reason, "Se perdio el Bluetooth (%s). Pulsa Reintentar.", why);
@@ -339,6 +343,7 @@ int main(void)
     long last_users_poll = 0;
     int disconnect_on_logout = userwatch_setting_load("/data/anypad/settings.txt");
     g_logout_on_pad_off = userwatch_flag("/data/anypad/settings.txt", "logout_on_pad_off", 1);
+    g_keep_pairs = userwatch_flag("/data/anypad/settings.txt", "keep_pairs", 1);
 
     memset(uw, 0, sizeof uw);
     mkdir(STATE_DIR, 0755);
@@ -358,8 +363,15 @@ int main(void)
     /* One session per run: pads are paired anew each time AnyPad starts, and
      * nothing is kept once it stops or the console restarts. The store lives
      * only while this run does (so pads still reconnect after rest mode). */
-    if (unlink(DB_PATH) == 0) log_line("session: pads of an earlier run discarded");
-    log_line("session: pads are paired for this run only");
+    if (g_keep_pairs) {
+        /* keep_pairs (on by default): the pads paired in earlier runs stay, and a
+         * paired pad switched on calls the console and is taken back by itself.
+         * The menu's Forget removes one. */
+        log_line("session: paired pads are kept between runs (keep_pairs=1)");
+    } else {
+        if (unlink(DB_PATH) == 0) log_line("session: pads of an earlier run discarded");
+        log_line("session: pads are paired for this run only");
+    }
     syscall(SYS_thr_set_name, -1, "anypad");    /* how others find us */
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
@@ -513,10 +525,15 @@ int main(void)
     signal(SIGALRM, on_stop_timeout);
     alarm(T_STOP_MAX_S);
     web_stop(g_web);
+    g_closing = 1;                      /* stopping AnyPad signs nobody out */
     host_close(g_host);                 /* our links; removes our virtual pads */
     g_host = NULL;
-    unlink(DB_PATH);                    /* the session ends: nothing is kept */
-    log_line("stopping: Bluetooth released, pads of this session discarded");
+    if (g_keep_pairs) {
+        log_line("stopping: Bluetooth released, paired pads kept");
+    } else {
+        unlink(DB_PATH);                /* the session ends: nothing is kept */
+        log_line("stopping: Bluetooth released, pads of this session discarded");
+    }
     if (g_vpad_ok) {
         vpad_creds_restore();           /* leave the credentials as found */
     }

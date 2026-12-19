@@ -5,6 +5,16 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.13-beta (19 December 2026 / 19 diciembre 2026)
+
+Paired pads are kept between runs and console restarts (`keep_pairs`, on by default). A paired pad switched on after a restart calls the console, and AnyPad PS5 takes it back without pairing again. The store is `/data/anypad/pads.db`; the page's Forget removes one pad. `keep_pairs=0` in `/data/anypad/settings.txt` brings back the parent's clean session per run.
+
+Fix: stopping AnyPad PS5 (or losing the Bluetooth) dropped the pads and so, with `logout_on_pad_off`, signed out their users. Only a pad that leaves by itself signs its user out now.
+
+Los mandos emparejados se conservan entre ejecuciones y reinicios de la consola (`keep_pairs`, activado por defecto). Un mando emparejado que se enciende tras un reinicio llama a la consola, y AnyPad PS5 lo recupera sin volver a emparejarlo. El almacén es `/data/anypad/pads.db`; Olvidar en la página quita un mando. `keep_pairs=0` en `/data/anypad/settings.txt` vuelve a la sesión limpia por ejecución del proyecto original.
+
+Corrección: detener AnyPad PS5 (o perder el Bluetooth) soltaba los mandos y, con `logout_on_pad_off`, cerraba la sesión de sus usuarios. Ahora solo un mando que se va por sí mismo cierra la sesión de su usuario.
+
 ## 0.9.12-beta (19 December 2026 / 19 diciembre 2026)
 
 Fix: `logout_on_pad_off` signed out the user the pad was bound to, even after someone chose another user for the pad on the console. AnyPad PS5 now reads the console's owner lines (`SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED`) from the log server on TCP 3232 all the time, so each pad follows the user who uses it now (`slot N: device … now used by user …`). That user is signed out when the pad is switched off, and shown on the page. Without the log server a pad keeps the user it was bound to.
