@@ -42,6 +42,7 @@
 #include "ps5_apps.h"
 #include "ps5_sysinfo.h"
 #include "ps5_vpad.h"
+#include "userwatch.h"
 #include "util.h"
 #include "version.h"
 #include "web.h"
@@ -104,10 +105,11 @@ static int g_bt_plain_creds;            /* the chip answered only without raised
  * Bluetooth chip, and the console's DualSense cannot reconnect. If the
  * goodbye takes too long, leave at once; the kernel frees the transfers. */
 #define T_STOP_MAX_S 10
+static int g_keep_pairs = 1;            /* keep_pairs: paired pads are kept between runs */
 static void on_stop_timeout(int sig)
 {
     (void)sig;
-    unlink(DB_PATH);                    /* nothing of this session is kept */
+    if (!g_keep_pairs) unlink(DB_PATH); /* nothing of this session is kept */
     _exit(0);
 }
 
@@ -156,6 +158,39 @@ static void on_state(void *ud, int slot, const pad_state *st)
     vpad_update(slot, st);
 }
 
+static void web_pad_user(int slot, char *out, size_t max)
+{
+    char nm[40];
+    int32_t u = vpad_slot_user(slot);
+
+    out[0] = 0;
+    if (u == -1) return;
+    vpad_user_name(u, nm, sizeof nm);
+    snprintf(out, max, "%s (%x)", nm[0] ? nm : "?", (unsigned)u);
+}
+
+/* The signed-in users, to show who a pad can belong to. */
+static void web_users_json(char *out, size_t max)
+{
+    int32_t login[4], fore = -1;
+    size_t n = 0;
+    int i, first = 1;
+
+    out[0] = 0;
+    if (!vpad_login_list(login)) return;
+    vpad_foreground_user(&fore);
+    n += (size_t)snprintf(out + n, max - n, "[");
+    for (i = 0; i < 4 && n + 90 < max; i++) {
+        char nm[40];
+        if (login[i] == -1 || login[i] == 0) continue;
+        vpad_user_name(login[i], nm, sizeof nm);
+        n += (size_t)snprintf(out + n, max - n, "%s{\"id\":\"%x\",\"name\":\"%s\",\"foreground\":%s}",
+                              first ? "" : ",", (unsigned)login[i], nm, login[i] == fore ? "true" : "false");
+        first = 0;
+    }
+    snprintf(out + n, max - n, "]");
+}
+
 static void web_ps_combo_get(int slot, char *out, size_t max)
 {
     out[0] = 0;
@@ -189,9 +224,13 @@ static int web_press_ps(int slot)
     return g_vpad_ok && vpad_press_ps(slot, PS_HOLD_MS);
 }
 
+static int g_logout_on_pad_off;
+static int g_closing;                   /* AnyPad itself drops the pads: nobody switched one off */
+
 static void on_disconnect(void *ud, int slot)
 {
     (void)ud;
+    if (g_logout_on_pad_off && !g_closing) vpad_owner_left(slot);
     vpad_remove(slot);
     notify(TR("AnyPad PS5: mando %d desconectado", "AnyPad PS5: controller %d disconnected"), slot + 1);
 }
@@ -266,7 +305,9 @@ static void bt_try(long now)
 static void bt_lost(const char *why)
 {
     log_line("Bluetooth lost: %s", why);
+    g_closing = 1;                      /* the users stay signed in */
     host_close(g_host);                 /* drops every pad and its virtual pad */
+    g_closing = 0;
     g_host = NULL;
     g_bt_state = WEB_BT_FAILED;
     snprintf(g_bt_reason, sizeof g_bt_reason, "Se perdio el Bluetooth (%s). Pulsa Reintentar.", why);
@@ -297,8 +338,14 @@ int main(void)
     web_cfg wc;
     char ip[16], url[64];
     const char *why = "stop requested";
-    long last_power = 0, last_net = 0;
+    long last_power = 0, last_net = 0, last_user = 0;
+    userwatch uw[HOST_MAX_PADS];
+    long last_users_poll = 0;
+    int disconnect_on_logout = userwatch_setting_load("/data/anypad/settings.txt");
+    g_logout_on_pad_off = userwatch_flag("/data/anypad/settings.txt", "logout_on_pad_off", 1);
+    g_keep_pairs = userwatch_flag("/data/anypad/settings.txt", "keep_pairs", 1);
 
+    memset(uw, 0, sizeof uw);
     mkdir(STATE_DIR, 0755);
     log_open(LOG_PATH);
     log_line("AnyPad PS5 %s (build %s)", ANYPAD_VERSION, ANYPAD_BUILD_ID);
@@ -316,8 +363,15 @@ int main(void)
     /* One session per run: pads are paired anew each time AnyPad starts, and
      * nothing is kept once it stops or the console restarts. The store lives
      * only while this run does (so pads still reconnect after rest mode). */
-    if (unlink(DB_PATH) == 0) log_line("session: pads of an earlier run discarded");
-    log_line("session: pads are paired for this run only");
+    if (g_keep_pairs) {
+        /* keep_pairs (on by default): the pads paired in earlier runs stay, and a
+         * paired pad switched on calls the console and is taken back by itself.
+         * The menu's Forget removes one. */
+        log_line("session: paired pads are kept between runs (keep_pairs=1)");
+    } else {
+        if (unlink(DB_PATH) == 0) log_line("session: pads of an earlier run discarded");
+        log_line("session: pads are paired for this run only");
+    }
     syscall(SYS_thr_set_name, -1, "anypad");    /* how others find us */
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
@@ -338,6 +392,8 @@ int main(void)
     wc.lang = ui_language_tag(g_lang_code);
     wc.press_ps = web_press_ps;
     wc.ps_combo_get = web_ps_combo_get;
+    wc.pad_user = web_pad_user;
+    wc.users_json = web_users_json;
     wc.ps_combo_set = web_ps_combo_set;
     log_line("ps combos: %d model(s) with a PS combination", pscombo_load(PSCOMBO_PATH));
     g_web = web_start(&wc, WEB_PORT);
@@ -419,6 +475,34 @@ int main(void)
             }
         }
 
+        /* Who is signed in, logged whenever it changes (the page reads it live). */
+        if (g_vpad_ok && now - last_users_poll >= 2000) {
+            last_users_poll = now;
+            vpad_users_poll();
+        }
+
+        /* A pad whose user signed out is disconnected (it stays paired). Main loop only. */
+        if (disconnect_on_logout && g_host && g_vpad_ok && now - last_user >= 1000) {
+            int32_t login[4];
+            int ok = vpad_login_list(login), k;
+
+            last_user = now;
+            for (k = 0; k < HOST_MAX_PADS; k++) {
+                int32_t u = vpad_slot_user(k);
+                pad_info pi;
+                pad_state ps;
+
+                if (!userwatch_step(&uw[k], u, login, 4, ok)) continue;
+                if (!host_pad_get(g_host, k, &pi, &ps)) continue;
+                /* Only a disconnect that was really sent is logged and counts: a pad that is not
+                 * connected or is already closing is left alone and judged again 3 s later. */
+                if (!host_disconnect_slot(g_host, k, "user signed out")) continue;
+                log_line("slot %d: user %#x signed out, disconnecting pad %02X:%02X:%02X:%02X:%02X:%02X", k,
+                         (unsigned)u, pi.addr[5], pi.addr[4], pi.addr[3], pi.addr[2], pi.addr[1], pi.addr[0]);
+                vpad_user_gone(u);
+            }
+        }
+
         /* The Bluetooth: tries, loss, and the menu's retry button. */
         if (g_bt_state == WEB_BT_TRYING && now >= g_bt_next) bt_try(now);
         if (g_host && host_transport_lost(g_host)) bt_lost("sin respuesta del chip");
@@ -441,10 +525,15 @@ int main(void)
     signal(SIGALRM, on_stop_timeout);
     alarm(T_STOP_MAX_S);
     web_stop(g_web);
+    g_closing = 1;                      /* stopping AnyPad signs nobody out */
     host_close(g_host);                 /* our links; removes our virtual pads */
     g_host = NULL;
-    unlink(DB_PATH);                    /* the session ends: nothing is kept */
-    log_line("stopping: Bluetooth released, pads of this session discarded");
+    if (g_keep_pairs) {
+        log_line("stopping: Bluetooth released, paired pads kept");
+    } else {
+        unlink(DB_PATH);                /* the session ends: nothing is kept */
+        log_line("stopping: Bluetooth released, pads of this session discarded");
+    }
     if (g_vpad_ok) {
         vpad_creds_restore();           /* leave the credentials as found */
     }

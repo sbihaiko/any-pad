@@ -5,6 +5,58 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.13-beta (19 December 2026 / 19 diciembre 2026)
+
+Paired pads are kept between runs and console restarts (`keep_pairs`, on by default). A paired pad switched on after a restart calls the console, and AnyPad PS5 takes it back without pairing again. The store is `/data/anypad/pads.db`; the page's Forget removes one pad. `keep_pairs=0` in `/data/anypad/settings.txt` brings back the parent's clean session per run.
+
+Fix: stopping AnyPad PS5 (or losing the Bluetooth) dropped the pads and so, with `logout_on_pad_off`, signed out their users. Only a pad that leaves by itself signs its user out now.
+
+Los mandos emparejados se conservan entre ejecuciones y reinicios de la consola (`keep_pairs`, activado por defecto). Un mando emparejado que se enciende tras un reinicio llama a la consola, y AnyPad PS5 lo recupera sin volver a emparejarlo. El almacén es `/data/anypad/pads.db`; Olvidar en la página quita un mando. `keep_pairs=0` en `/data/anypad/settings.txt` vuelve a la sesión limpia por ejecución del proyecto original.
+
+Corrección: detener AnyPad PS5 (o perder el Bluetooth) soltaba los mandos y, con `logout_on_pad_off`, cerraba la sesión de sus usuarios. Ahora solo un mando que se va por sí mismo cierra la sesión de su usuario.
+
+## 0.9.12-beta (19 December 2026 / 19 diciembre 2026)
+
+Fix: `logout_on_pad_off` signed out the user the pad was bound to, even after someone chose another user for the pad on the console. AnyPad PS5 now reads the console's owner lines (`SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED`) from the log server on TCP 3232 all the time, so each pad follows the user who uses it now (`slot N: device … now used by user …`). That user is signed out when the pad is switched off, and shown on the page. Without the log server a pad keeps the user it was bound to.
+
+Corrección: `logout_on_pad_off` cerraba la sesión del usuario al que se asoció el mando, aunque después se eligiera otro usuario para el mando en la consola. AnyPad PS5 ahora lee siempre las líneas de propietario de la consola (`SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED`) del servidor de registro en TCP 3232, así que cada mando sigue al usuario que lo usa ahora (`slot N: device … now used by user …`). Ese usuario sale al apagar el mando, y aparece en la página. Sin el servidor de registro, el mando conserva el usuario al que se asoció.
+
+## 0.9.11-beta (19 December 2026 / 19 diciembre 2026)
+
+The console user of each pad is shown: in the log (`bound to user 0x… "Name"`, `users: 0x… is "Name"`), in `/api/state` (`pads[].user` and `users`) and on the page (next to the pad's address).
+
+Se muestra el usuario de la consola de cada mando: en el registro (`bound to user 0x… "Nombre"`, `users: 0x… is "Nombre"`), en `/api/state` (`pads[].user` y `users`) y en la página (junto a la dirección del mando).
+
+## 0.9.10-beta (19 December 2026 / 19 diciembre 2026)
+
+Fix: a new pad was bound to the user chosen at start-up, not to the user on the screen when the pad connected, so `logout_on_pad_off` signed out the wrong user after a user switch. The user is now chosen again for every new pad (foreground user, or `bind_user`).
+
+Corrección: un mando nuevo se asociaba al usuario elegido al arrancar y no al que estaba en pantalla al conectarlo, así que `logout_on_pad_off` cerraba la sesión del usuario equivocado tras cambiar de usuario. Ahora el usuario se elige de nuevo para cada mando nuevo (usuario en primer plano, o `bind_user`).
+
+## 0.9.9-beta (19 December 2026 / 19 diciembre 2026)
+
+`logout_on_pad_off` is now **on by default**: when a pad of AnyPad goes away, the user it was bound to is signed out. Set `logout_on_pad_off=0` in `/data/anypad/settings.txt` to turn it off. Regression test: `tests/test_userwatch.c` (the default when the key is missing).
+
+`logout_on_pad_off` está ahora **activado por defecto**: cuando desaparece un mando de AnyPad, se cierra la sesión del usuario asociado. Pon `logout_on_pad_off=0` en `/data/anypad/settings.txt` para desactivarlo. Prueba de regresión: `tests/test_userwatch.c` (el valor por defecto sin la clave).
+
+## 0.9.8-beta (19 December 2026 / 19 diciembre 2026)
+
+Fix: a pad was not bound after the person switched console user. AnyPad kept the user it chose at start-up and the bind failed with `USER_NOT_LOGIN` (0x809b0081). It now checks the signed-in list before each bind, and forgets the user when the console says it is not signed in.
+
+Corrección: un mando no se asociaba tras cambiar de usuario en la consola. AnyPad conservaba el usuario elegido al arrancar y la asociación fallaba con `USER_NOT_LOGIN` (0x809b0081). Ahora comprueba la lista de usuarios con sesión antes de cada asociación y olvida al usuario si la consola dice que no tiene sesión.
+
+## 0.9.7-beta (19 December 2026 / 19 diciembre 2026)
+
+New opt-in setting `logout_on_pad_off` (default off). When on, AnyPad signs the console user out when the pad bound to that user disconnects (switched off, out of range, or disconnected by `disconnect_on_logout`), unless another live pad uses the same user. The user is signed out even if it is the only one signed in. Regression test: `tests/test_userwatch.c` (the flag reader) and `tests/test_vpad.c`.
+
+Nuevo ajuste opcional `logout_on_pad_off` (desactivado por defecto). Si está activado, AnyPad cierra la sesión del usuario de la consola cuando se desconecta el mando asociado a ese usuario, salvo que otro mando activo use el mismo usuario. Se cierra la sesión aunque sea el único usuario. Prueba de regresión: `tests/test_userwatch.c` y `tests/test_vpad.c`.
+
+## 0.9.6-beta (19 December 2026 / 19 diciembre 2026)
+
+New opt-in setting `disconnect_on_logout` (default off). When on, AnyPad disconnects the virtual pad when the user that owns it signs out of the console. Regression test: `tests/test_userwatch.c`; it fails without this change.
+
+Nuevo ajuste opcional `disconnect_on_logout` (desactivado por defecto). Si está activado, AnyPad desconecta el mando virtual cuando el usuario que lo posee cierra la sesión en la consola. Prueba de regresión: `tests/test_userwatch.c`; falla sin este cambio.
+
 ## 0.9.5-beta (14 October 2026 / 14 octubre 2026)
 
 The same program as 0.9.1-beta; only the version number changes. What is new is that **the whole source code is public** (GPL-3.0-or-later), with `AI-WORKFLOW.md` (how to work on AnyPad with an AI assistant: connect to the running program, watch the log in real time, change live settings, add a controller, test it and report it), `tools/live.sh` (the commands to talk to AnyPad over the local network) and an issue template for controller reports. Not in the source tree: the internal notes, the old ELFs and the icon tools.

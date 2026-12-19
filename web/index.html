@@ -940,7 +940,7 @@ function renderPads(pads) {
     const c = el("div", "pad"), top = el("div", "top"), ico = el("span", "ico");
     ico.innerHTML = PAD_SVG;
     top.append(ico, el("span", "name", modelName(p.vid, p.pid) === L.genericpad ? p.profile : modelName(p.vid, p.pid)), el("span", "slot", L.pl + p.slot));
-    c.append(top, el("div", "meta", p.profile + " · " + p.addr));
+    c.append(top, el("div", "meta", p.profile + " · " + p.addr + (p.user ? " · 👤 " + p.user : "")));
     const viz = el("div", "viz");
     viz.append(trigger(p.l2), stick(p.lx, p.ly), stick(p.rx, p.ry), trigger(p.r2));
     c.appendChild(viz);

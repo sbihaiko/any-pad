@@ -2299,6 +2299,17 @@ int host_forget(host_t *h, const unsigned char addr[6])
 
 /* Forgets every paired pad: each session starts clean. Connected pads are
  * left alone (none are expected right after opening). */
+int host_disconnect_slot(host_t *h, int slot, const char *why)
+{
+    link_t *l;
+
+    if (!h || h->dead || slot < 0 || slot >= HOST_MAX_PADS) return 0;
+    l = &h->links[slot];
+    if (!l->used || !l->connected || l->disconnecting) return 0;
+    link_disconnect(h, l, why);
+    return 1;
+}
+
 int host_forget_all(host_t *h)
 {
     int n = h->ndb;

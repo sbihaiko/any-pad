@@ -170,7 +170,7 @@ static void api_state(web_t *w, int fd)
         { PAD_TOUCHPAD, "touchpad" },
     };
     host_t *h = *w->cfg.host;
-    char out[8192], a[18], combo[100];
+    char out[8192], a[18], combo[100], who[80], users[400];
     size_t n = 0;
     int i, first = 1;
 
@@ -210,12 +210,14 @@ static void api_state(web_t *w, int fd)
         fmt_addr(a, info.addr);
         combo[0] = 0;
         if (w->cfg.ps_combo_get) w->cfg.ps_combo_get(i, combo, sizeof combo);
+        who[0] = 0;
+        if (w->cfg.pad_user) w->cfg.pad_user(i, who, sizeof who);
         PUT("%s{\"slot\":%d,\"profile\":\"%s\",\"vid\":\"%04x\",\"pid\":\"%04x\",\"addr\":\"%s\","
             "\"battery\":%d,\"charging\":%s,\"lx\":%u,\"ly\":%u,\"rx\":%u,\"ry\":%u,\"l2\":%u,\"r2\":%u,"
-            "\"pscombo\":\"%s\",\"buttons\":[",
+            "\"pscombo\":\"%s\",\"user\":\"%s\",\"buttons\":[",
             first ? "" : ",", i + 1, info.profile, info.vid, info.pid, a,
             st.has_battery ? st.battery_pct : -1, st.charging ? "true" : "false",
-            st.lx, st.ly, st.rx, st.ry, st.l2, st.r2, combo);
+            st.lx, st.ly, st.rx, st.ry, st.l2, st.r2, combo, who);
         for (b = 0; b < sizeof names / sizeof names[0]; b++)
             if (st.buttons & names[b].bit) {
                 PUT("%s\"%s\"", fb ? "" : ",", names[b].name);
@@ -235,7 +237,9 @@ static void api_state(web_t *w, int fd)
             p.connected ? "true" : "false");
         first = 0;
     }
-    PUT("]}");
+    users[0] = 0;
+    if (w->cfg.users_json) w->cfg.users_json(users, sizeof users);
+    PUT("],\"users\":%s}", users[0] ? users : "[]");
 #undef PUT
     respond(fd, 200, "application/json", out, n);
 }

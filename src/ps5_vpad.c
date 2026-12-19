@@ -68,6 +68,8 @@ int32_t sceUserServiceInitialize(void *params);
 int32_t sceUserServiceGetInitialUser(int32_t *user);
 int32_t sceUserServiceGetForegroundUser(int32_t *user);
 int32_t sceUserServiceGetLoginUserIdList(int32_t list[4]);
+int32_t sceUserServiceLogout(int32_t user);
+int32_t sceUserServiceGetUserName(int32_t user, char *name, size_t size);
 int32_t scePadInit(void);
 int32_t scePadSetProcessPrivilege(int32_t privilege);
 int32_t scePadGetHandle(int32_t user, int32_t type, int32_t index);
@@ -106,6 +108,7 @@ typedef struct {
     int remove_when_found;      /* removed while being identified */
     int32_t handle;
     uint64_t dev;
+    int32_t user;               /* the user the virtual pad was bound to */
     pad_state last;             /* the pad's latest state, resent while PS is held from the menu */
     long ps_until;              /* ms; PS is added to the frames until then (0: not held) */
     int ps_active;              /* a frame with PS went out and the release is still to be sent */
@@ -116,6 +119,7 @@ static int g_ready;                         /* vpad_init succeeded */
 static int32_t g_user = -1;
 static vslot g_slot[HOST_MAX_PADS];
 static void ps_tick(long now);
+static void owner_watch(long now);
 
 /* The identification under way: one at a time, so a DEVICE_ADDED line can
  * only belong to the device just asked for. */
@@ -221,6 +225,42 @@ static uint64_t virtual_device_in(const char *line)
     return hex_after(line, "DeviceId");
 }
 
+/* A pad handed to another user, as the console's login manager logs it:
+ *   SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED [DeviceId:0x5b030c][UserId:0x10993c69]
+ * It is logged when AnyPad PS5 binds a pad, and when someone chooses another
+ * user for the pad on the console. Returns 1 for such a line. */
+int vpad_owner_line(const char *line, uint64_t *dev, int32_t *user)
+{
+    const char *u;
+
+    if (!strstr(line, "SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED")) return 0;
+    u = strstr(line, "UserId");
+    if (!strstr(line, "DeviceId") || !u) return 0;
+    *dev = hex_after(line, "DeviceId");
+    *user = (int32_t)(uint32_t)hex_after(u, "UserId");
+    return *dev != 0;
+}
+
+/* The console says who uses a pad now: that user is the one signed out when
+ * the pad is switched off. No user (0 or -1, a pad set free) keeps the last
+ * one, so that a pad whose user signed out is still judged by that user. */
+void vpad_owner_changed(uint64_t dev, int32_t user)
+{
+    int i;
+
+    if (user == 0 || user == -1) return;
+    for (i = 0; i < HOST_MAX_PADS; i++) {
+        vslot *v = &g_slot[i];
+        char nm[40], was[40];
+        if (v->st != VP_READY || v->dev != dev || v->user == user) continue;
+        vpad_user_name(user, nm, sizeof nm);
+        vpad_user_name(v->user, was, sizeof was);
+        log_line("slot %d: device %#llx now used by user %#x \"%s\" (was %#x \"%s\")", i,
+                 (unsigned long long)dev, (unsigned)user, nm, (unsigned)v->user, was);
+        v->user = user;
+    }
+}
+
 /* Reads what the log has, a bounded amount per call. */
 static void log_source_read(void)
 {
@@ -315,6 +355,12 @@ static int32_t main_user(void)
         log_line("users: initial %#x, foreground %#x, signed in %#x %#x %#x %#x%s%s", (unsigned)init,
                  (unsigned)fore, (unsigned)login[0], (unsigned)login[1], (unsigned)login[2],
                  (unsigned)login[3], want[0] ? ", bind_user=" : "", want);
+        for (i = 0; i < 4; i++) {
+            char nm[40];
+            if (login[i] == -1 || login[i] == 0) continue;
+            vpad_user_name(login[i], nm, sizeof nm);
+            log_line("users: %#x is \"%s\"%s", (unsigned)login[i], nm, login[i] == fore ? " (foreground)" : "");
+        }
     }
     return vpad_choose_user(login, init, fore, want);
 }
@@ -438,7 +484,14 @@ static void start_identification(int slot)
     int32_t r;
     int i;
 
-    if (g_user == -1) g_user = main_user();     /* signed in since */
+    /* Choose again for every new pad: the person may have switched console user
+     * since start-up, and the pad belongs to the user on the screen now. */
+    {
+        int32_t u = main_user();
+        if (u != g_user && g_user != -1)
+            log_line("slot %d: user is now %#x (was %#x)", slot, (unsigned)u, (unsigned)g_user);
+        g_user = u;
+    }
     if (g_user == -1) {
         log_line("slot %d: nobody signed in, no virtual pad", slot);
         g_slot[slot].st = VP_FAILED;
@@ -498,8 +551,14 @@ static void finish_identification(long now)
         return;
     }
     r = g_bind(v->dev, g_user);
-    log_line("slot %d: device %#llx bound to user %#x: %#x", slot, (unsigned long long)v->dev,
-             (unsigned)g_user, (unsigned)r);
+    if (r == 0) v->user = g_user;
+    {
+        char nm[40];
+        vpad_user_name(g_user, nm, sizeof nm);
+        log_line("slot %d: device %#llx bound to user %#x \"%s\": %#x", slot, (unsigned long long)v->dev,
+                 (unsigned)g_user, nm, (unsigned)r);
+    }
+    if (r == (int32_t)0x809b0081) g_user = -1;          /* not signed in: choose again next time */
     if (r != 0) {
         scePadVirtualDeviceDeleteDevice(v->handle);     /* ours, identified */
         v->st = VP_FAILED;
@@ -508,12 +567,86 @@ static void finish_identification(long now)
     v->st = VP_READY;
 }
 
+/* ---- who uses each pad, all the time ------------------------------------------
+ *
+ * The pad's user changes when someone picks another user for it on the console.
+ * The log server on TCP 3232 serves the kernel log to any number of clients, so
+ * one connection stays open for the owner lines. /dev/klog is never held for
+ * this: it has one reader. Without the server the user stays the bound one. */
+
+static int g_watch_fd = -1;
+static char g_wline[LINE_MAX_LEN];
+static size_t g_wlen;
+static long g_watch_retry_at;
+static int g_watch_logged = -1;         /* 1 open, 0 not: logged when it changes */
+
+static void owner_watch_open(long now)
+{
+    struct sockaddr_in sin;
+    int fd, ok;
+
+    if (now < g_watch_retry_at) return;
+    g_watch_retry_at = now + 5000;
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    memset(&sin, 0, sizeof sin);
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons(3232);
+    sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    ok = connect(fd, (struct sockaddr *)&sin, sizeof sin) == 0;
+    if (ok) {
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        g_watch_fd = fd;
+        g_wlen = 0;
+    } else {
+        close(fd);
+    }
+    if (ok != g_watch_logged) {
+        log_line(ok ? "vpad: watching the log server for the user of each pad"
+                    : "vpad: no log server on 3232: a pad keeps the user it was bound to");
+        g_watch_logged = ok;
+    }
+}
+
+static void owner_watch(long now)
+{
+    char buf[2048];
+    int rounds;
+
+    if (g_watch_fd < 0) {
+        owner_watch_open(now);
+        if (g_watch_fd < 0) return;
+    }
+    for (rounds = 0; rounds < 16; rounds++) {
+        ssize_t n = read(g_watch_fd, buf, sizeof buf), i;
+        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+            close(g_watch_fd);              /* the server went: connect again later */
+            g_watch_fd = -1;
+            g_watch_retry_at = now + 5000;
+            return;
+        }
+        if (n < 0) return;
+        for (i = 0; i < n; i++) {
+            uint64_t dev;
+            int32_t user;
+            if (buf[i] != '\n' && g_wlen < sizeof g_wline - 1) {
+                g_wline[g_wlen++] = buf[i];
+                continue;
+            }
+            g_wline[g_wlen] = '\0';
+            g_wlen = 0;
+            if (vpad_owner_line(g_wline, &dev, &user)) vpad_owner_changed(dev, user);
+        }
+    }
+}
+
 void vpad_poll(long now)
 {
     int i;
 
     if (!g_ready) return;
     ps_tick(now);
+    owner_watch(now);
     if (g_pending >= 0) {
         log_source_read();
         finish_identification(now);
@@ -610,6 +743,78 @@ static void ps_tick(long now)
         send_frame(i, &v->last);
         if (!v->ps_until) v->ps_active = 0;
     }
+}
+
+int vpad_login_list(int32_t login[4])
+{
+    int i;
+
+    for (i = 0; i < 4; i++) login[i] = -1;
+    return sceUserServiceGetLoginUserIdList(login) == 0;
+}
+
+/* The console name of a user, with anything that would break JSON or a log line
+ * turned into a space. "" when the console does not say. */
+void vpad_user_name(int32_t user, char *out, size_t max)
+{
+    size_t i;
+
+    if (!max) return;
+    out[0] = 0;
+    if (user == -1 || user == 0 || sceUserServiceGetUserName(user, out, max) != 0) {
+        out[0] = 0;
+        return;
+    }
+    out[max - 1] = 0;
+    for (i = 0; out[i]; i++)
+        if ((unsigned char)out[i] < 0x20 || out[i] == '"' || out[i] == '\\') out[i] = ' ';
+}
+
+void vpad_users_poll(void)
+{
+    (void)main_user();                      /* it logs when the list or the foreground user changes */
+}
+
+int vpad_foreground_user(int32_t *user)
+{
+    return sceUserServiceGetForegroundUser(user) == 0;
+}
+
+int32_t vpad_slot_user(int slot)
+{
+    if (slot < 0 || slot >= HOST_MAX_PADS || g_slot[slot].st != VP_READY) return -1;
+    return g_slot[slot].user;
+}
+
+void vpad_user_gone(int32_t user)
+{
+    if (g_user != user) return;
+    g_user = -1;                            /* the next pad chooses again */
+    vpad_close_physical();                  /* and the hotkey reads that user's pad afresh, not the signed-out one */
+}
+
+/* The pad of this slot left: sign out the user it was bound to, unless another
+ * live pad uses that user. Call before vpad_remove, which forgets the user. */
+void vpad_owner_left(int slot)
+{
+    int i;
+    int32_t id, login[4], r;
+
+    if (slot < 0 || slot >= HOST_MAX_PADS || g_slot[slot].st != VP_READY) return;
+    id = g_slot[slot].user;
+    if (id == -1 || id == 0) return;
+    for (i = 0; i < HOST_MAX_PADS; i++)
+        if (i != slot && g_slot[i].st == VP_READY && g_slot[i].user == id) return;
+    if (sceUserServiceGetLoginUserIdList(login) != 0) return;
+    for (i = 0; i < 4; i++) if (login[i] == id) break;
+    if (i == 4) return;                     /* already signed out */
+    r = sceUserServiceLogout(id);
+    {
+        char nm[40];
+        vpad_user_name(id, nm, sizeof nm);
+        log_line("slot %d: pad left, logout user %#x \"%s\": %#x", slot, (unsigned)id, nm, (unsigned)r);
+    }
+    vpad_user_gone(id);
 }
 
 /* Removes only what this instance created and identified. */
