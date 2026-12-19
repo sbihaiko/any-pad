@@ -21,7 +21,7 @@ int userwatch_step(userwatch *w, int32_t bound, const int32_t *login, int n, int
  * Default 0 (off); a missing file or key keeps it. */
 int userwatch_setting_load(const char *path);
 
-/* Any 0/1 flag of the same file, default 0. */
-int userwatch_flag(const char *path, const char *key);
+/* Any 0/1 flag of the same file; def when the file or the key is missing. */
+int userwatch_flag(const char *path, const char *key, int def);
 
 #endif

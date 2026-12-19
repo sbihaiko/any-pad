@@ -22,14 +22,14 @@ int userwatch_step(userwatch *w, int32_t bound, const int32_t *login, int n, int
     return 1;
 }
 
-int userwatch_flag(const char *path, const char *key)
+int userwatch_flag(const char *path, const char *key, int def)
 {
     char line[128];
-    int v = 0;
+    int v = def;
     size_t kn = strlen(key);
     FILE *f = fopen(path, "r");
 
-    if (!f) return 0;
+    if (!f) return def;
     while (fgets(line, sizeof line, f)) {
         char *p = line;
         while (*p == ' ' || *p == '\t') p++;
@@ -47,5 +47,5 @@ int userwatch_flag(const char *path, const char *key)
 
 int userwatch_setting_load(const char *path)
 {
-    return userwatch_flag(path, "disconnect_on_logout");
+    return userwatch_flag(path, "disconnect_on_logout", 0);
 }

@@ -5,6 +5,12 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.9-beta (19 December 2026 / 19 diciembre 2026)
+
+`logout_on_pad_off` is now **on by default**: when a pad of AnyPad goes away, the user it was bound to is signed out. Set `logout_on_pad_off=0` in `/data/anypad/settings.txt` to turn it off. Regression test: `tests/test_userwatch.c` (the default when the key is missing).
+
+`logout_on_pad_off` está ahora **activado por defecto**: cuando desaparece un mando de AnyPad, se cierra la sesión del usuario asociado. Pon `logout_on_pad_off=0` en `/data/anypad/settings.txt` para desactivarlo. Prueba de regresión: `tests/test_userwatch.c` (el valor por defecto sin la clave).
+
 ## 0.9.8-beta (19 December 2026 / 19 diciembre 2026)
 
 Fix: a pad was not bound after the person switched console user. AnyPad kept the user it chose at start-up and the bind failed with `USER_NOT_LOGIN` (0x809b0081). It now checks the signed-in list before each bind, and forgets the user when the console says it is not signed in.

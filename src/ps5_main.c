@@ -304,7 +304,7 @@ int main(void)
     long last_power = 0, last_net = 0, last_user = 0;
     userwatch uw[HOST_MAX_PADS];
     int disconnect_on_logout = userwatch_setting_load("/data/anypad/settings.txt");
-    g_logout_on_pad_off = userwatch_flag("/data/anypad/settings.txt", "logout_on_pad_off");
+    g_logout_on_pad_off = userwatch_flag("/data/anypad/settings.txt", "logout_on_pad_off", 1);
 
     memset(uw, 0, sizeof uw);
     mkdir(STATE_DIR, 0755);
