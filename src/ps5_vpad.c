@@ -68,6 +68,7 @@ int32_t sceUserServiceInitialize(void *params);
 int32_t sceUserServiceGetInitialUser(int32_t *user);
 int32_t sceUserServiceGetForegroundUser(int32_t *user);
 int32_t sceUserServiceGetLoginUserIdList(int32_t list[4]);
+int32_t sceUserServiceLogout(int32_t user);
 int32_t scePadInit(void);
 int32_t scePadSetProcessPrivilege(int32_t privilege);
 int32_t scePadGetHandle(int32_t user, int32_t type, int32_t index);
@@ -633,6 +634,26 @@ void vpad_user_gone(int32_t user)
     if (g_user != user) return;
     g_user = -1;                            /* the next pad chooses again */
     vpad_close_physical();                  /* and the hotkey reads that user's pad afresh, not the signed-out one */
+}
+
+/* The pad of this slot left: sign out the user it was bound to, unless another
+ * live pad uses that user. Call before vpad_remove, which forgets the user. */
+void vpad_owner_left(int slot)
+{
+    int i;
+    int32_t id, login[4], r;
+
+    if (slot < 0 || slot >= HOST_MAX_PADS || g_slot[slot].st != VP_READY) return;
+    id = g_slot[slot].user;
+    if (id == -1 || id == 0) return;
+    for (i = 0; i < HOST_MAX_PADS; i++)
+        if (i != slot && g_slot[i].st == VP_READY && g_slot[i].user == id) return;
+    if (sceUserServiceGetLoginUserIdList(login) != 0) return;
+    for (i = 0; i < 4; i++) if (login[i] == id) break;
+    if (i == 4) return;                     /* already signed out */
+    r = sceUserServiceLogout(id);
+    log_line("slot %d: pad left, logout user %#x: %#x", slot, (unsigned)id, (unsigned)r);
+    vpad_user_gone(id);
 }
 
 /* Removes only what this instance created and identified. */

@@ -190,9 +190,12 @@ static int web_press_ps(int slot)
     return g_vpad_ok && vpad_press_ps(slot, PS_HOLD_MS);
 }
 
+static int g_logout_on_pad_off;
+
 static void on_disconnect(void *ud, int slot)
 {
     (void)ud;
+    if (g_logout_on_pad_off) vpad_owner_left(slot);
     vpad_remove(slot);
     notify(TR("AnyPad PS5: mando %d desconectado", "AnyPad PS5: controller %d disconnected"), slot + 1);
 }
@@ -301,6 +304,7 @@ int main(void)
     long last_power = 0, last_net = 0, last_user = 0;
     userwatch uw[HOST_MAX_PADS];
     int disconnect_on_logout = userwatch_setting_load("/data/anypad/settings.txt");
+    g_logout_on_pad_off = userwatch_flag("/data/anypad/settings.txt", "logout_on_pad_off");
 
     memset(uw, 0, sizeof uw);
     mkdir(STATE_DIR, 0755);

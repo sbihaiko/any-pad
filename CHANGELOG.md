@@ -5,6 +5,12 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.7-beta (19 December 2026 / 19 diciembre 2026)
+
+New opt-in setting `logout_on_pad_off` (default off). When on, AnyPad signs the console user out when the pad bound to that user disconnects (switched off, out of range, or disconnected by `disconnect_on_logout`), unless another live pad uses the same user. The user is signed out even if it is the only one signed in. Regression test: `tests/test_userwatch.c` (the flag reader) and `tests/test_vpad.c`.
+
+Nuevo ajuste opcional `logout_on_pad_off` (desactivado por defecto). Si está activado, AnyPad cierra la sesión del usuario de la consola cuando se desconecta el mando asociado a ese usuario, salvo que otro mando activo use el mismo usuario. Se cierra la sesión aunque sea el único usuario. Prueba de regresión: `tests/test_userwatch.c` y `tests/test_vpad.c`.
+
 ## 0.9.6-beta (19 December 2026 / 19 diciembre 2026)
 
 New opt-in setting `disconnect_on_logout` (default off). When on, AnyPad disconnects the virtual pad when the user that owns it signs out of the console. Regression test: `tests/test_userwatch.c`; it fails without this change.

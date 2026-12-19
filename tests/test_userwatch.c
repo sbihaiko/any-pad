@@ -71,6 +71,10 @@ int main(void)
         CHECK(userwatch_setting_load(p) == 0);
         f = fopen(p, "w"); fputs("disconnect_on_logout = 1\n", f); fclose(f);
         CHECK(userwatch_setting_load(p) == 1);
+        f = fopen(p, "w"); fputs("disconnect_on_logout=1\nlogout_on_pad_off=1\n", f); fclose(f);
+        CHECK(userwatch_flag(p, "logout_on_pad_off") == 1);
+        CHECK(userwatch_flag(p, "other_key") == 0);
+        CHECK(userwatch_flag("/nonexistent/x", "logout_on_pad_off") == 0);
         remove(p);
     }
 

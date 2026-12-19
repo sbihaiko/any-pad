@@ -45,6 +45,7 @@ int     vpad_login_list(int32_t login[4]);
 int32_t vpad_slot_user(int slot);
 /* The user signed out: the next pad picks the user again. */
 void    vpad_user_gone(int32_t user);
+void    vpad_owner_left(int slot);       /* signs out the pad's user; before vpad_remove */
 
 /* The user's own DualSense, read only. Returns 0 if it cannot be read;
  * vpad_physical_error() then says why (a libScePad error, or 0xFFFF0001 not

@@ -33,6 +33,8 @@ static int32_t g_login[4] = { 0x10000000, -1, -1, -1 };
 int32_t sceUserServiceGetInitialUser(int32_t *u) { *u = g_init_user; return 0; }
 int32_t sceUserServiceGetForegroundUser(int32_t *u) { *u = g_fore_user; return 0; }
 int32_t sceUserServiceGetLoginUserIdList(int32_t list[4]) { memcpy(list, g_login, sizeof g_login); return 0; }
+static int g_logouts;
+int32_t sceUserServiceLogout(int32_t u) { (void)u; g_logouts++; return 0; }
 int32_t scePadInit(void) { note('I'); if (g_init_result == 0) g_inited = 1; return g_init_result; }
 int32_t scePadSetProcessPrivilege(int32_t v)
 {
@@ -222,6 +224,12 @@ int main(void)
         CHECK(vpad_choose_user(two, 0x1111, 0x1111, "zz") == 0x1111);       /* not an id: default */
         CHECK(vpad_choose_user(none, 0x1111, 0x1111, "other") == -1);       /* nobody signed in */
     }
+
+    printf("vpad_owner_left: a slot with no ready pad signs nobody out\n");
+    vpad_owner_left(0);
+    vpad_owner_left(-1);
+    vpad_owner_left(99);
+    CHECK(g_logouts == 0);
 
     printf(g_fail ? "%d check(s) failed\n" : "all vpad checks passed\n", g_fail);
     return g_fail != 0;
