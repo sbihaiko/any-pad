@@ -5,6 +5,12 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.12-beta (19 December 2026 / 19 diciembre 2026)
+
+Fix: `logout_on_pad_off` signed out the user the pad was bound to, even after someone chose another user for the pad on the console. AnyPad PS5 now reads the console's owner lines (`SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED`) from the log server on TCP 3232 all the time, so each pad follows the user who uses it now (`slot N: device … now used by user …`). That user is signed out when the pad is switched off, and shown on the page. Without the log server a pad keeps the user it was bound to.
+
+Corrección: `logout_on_pad_off` cerraba la sesión del usuario al que se asoció el mando, aunque después se eligiera otro usuario para el mando en la consola. AnyPad PS5 ahora lee siempre las líneas de propietario de la consola (`SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED`) del servidor de registro en TCP 3232, así que cada mando sigue al usuario que lo usa ahora (`slot N: device … now used by user …`). Ese usuario sale al apagar el mando, y aparece en la página. Sin el servidor de registro, el mando conserva el usuario al que se asoció.
+
 ## 0.9.11-beta (19 December 2026 / 19 diciembre 2026)
 
 The console user of each pad is shown: in the log (`bound to user 0x… "Name"`, `users: 0x… is "Name"`), in `/api/state` (`pads[].user` and `users`) and on the page (next to the pad's address).

@@ -43,6 +43,10 @@ void vpad_remove(int slot);
 int     vpad_login_list(int32_t login[4]);
 /* The user a live virtual pad is bound to; -1 if the slot has none. */
 int32_t vpad_slot_user(int slot);
+/* An owner line of the kernel log: 1 with the device and the user. */
+int     vpad_owner_line(const char *line, uint64_t *dev, int32_t *user);
+/* The console gave device `dev` to `user`: the ready slot with it follows. */
+void    vpad_owner_changed(uint64_t dev, int32_t user);
 /* The user signed out: the next pad picks the user again. */
 #include <stddef.h>
 void    vpad_user_gone(int32_t user);

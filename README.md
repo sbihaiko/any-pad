@@ -9,6 +9,45 @@
 
 ---
 
+## This fork: what differs from the parent project
+
+This repository is a fork of [elmonomalvad0/any-pad](https://github.com/elmonomalvad0/any-pad), based on its 0.9.5-beta. The fork is at **0.9.12-beta**. It adds console user handling: each pad follows the user who uses it, and a pad and its user leave together. Everything else is the parent project's work, and the sections below are the parent's README (only this section and [CHANGELOG.md](CHANGELOG.md) describe the fork).
+
+Tested on a PS5 with firmware 11.20, the Marvell/NXP Bluetooth chip (1286:2059) and an Xbox Wireless Controller (045e:02e0), with two signed-in users.
+
+| | Parent (0.9.5-beta) | This fork (0.9.12-beta) |
+|---|---|---|
+| User a new pad is bound to | The user chosen when AnyPad starts | The user on the screen when the pad connects (or `bind_user`) |
+| User of a pad after someone picks another user for it | Not tracked | Tracked live from the console's owner events |
+| Pad switched off | The virtual DualSense is removed; users stay signed in | The pad's **current** user is signed out (`logout_on_pad_off`, on by default) |
+| User signs out | The pad stays connected | Optional: the pad is disconnected (`disconnect_on_logout`, off by default) |
+| Who uses each pad | Not shown | Shown on the page, in `/api/state` (`pads[].user`, `users`) and in the log |
+| Bind to a user who signed out | Fails with `0x809b0081` | The signed-in list is read again before each bind |
+
+### How the fork knows who uses a pad
+
+When someone picks a user for a pad on the console, the console logs `SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED [DeviceId:…][UserId:…]`. The fork keeps a connection to the kernel log server on TCP 3232 and reads these lines all the time. The slot with that device takes the new user, and the log says `slot N: device … now used by user … "Name" (was …)`.
+
+When the pad is switched off, the console sees the link drop after the Bluetooth timeout (up to about 75 s). The fork then signs out the pad's current user, unless another live pad uses the same user or the user already signed out. If no log server runs on 3232, the log says `no log server on 3232`, and a pad keeps the user it was bound to.
+
+### Settings
+
+The settings file is `/data/anypad/settings.txt`, one `key=value` per line:
+
+| Key | Default | Effect |
+|---|---|---|
+| `logout_on_pad_off` | `1` | Sign out the pad's current user when the pad leaves |
+| `disconnect_on_logout` | `0` | Disconnect a pad when its user signs out (the pad stays paired) |
+
+The optional file `/data/anypad/bind_user` holds `other` or a hexadecimal user id. It overrides the user that a new pad is bound to.
+
+### Known limits
+
+- An Xbox controller cannot be switched off over Bluetooth. After a disconnect it blinks until it times out.
+- The translated READMEs still describe the parent project only.
+
+---
+
 <a name="english"></a>
 # English
 

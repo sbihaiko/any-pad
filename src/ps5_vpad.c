@@ -119,6 +119,7 @@ static int g_ready;                         /* vpad_init succeeded */
 static int32_t g_user = -1;
 static vslot g_slot[HOST_MAX_PADS];
 static void ps_tick(long now);
+static void owner_watch(long now);
 
 /* The identification under way: one at a time, so a DEVICE_ADDED line can
  * only belong to the device just asked for. */
@@ -222,6 +223,42 @@ static uint64_t virtual_device_in(const char *line)
     bat = strstr(line, "capabilityBattery:");
     if (bat && bat[18] != '0') return 0;
     return hex_after(line, "DeviceId");
+}
+
+/* A pad handed to another user, as the console's login manager logs it:
+ *   SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED [DeviceId:0x5b030c][UserId:0x10993c69]
+ * It is logged when AnyPad PS5 binds a pad, and when someone chooses another
+ * user for the pad on the console. Returns 1 for such a line. */
+int vpad_owner_line(const char *line, uint64_t *dev, int32_t *user)
+{
+    const char *u;
+
+    if (!strstr(line, "SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED")) return 0;
+    u = strstr(line, "UserId");
+    if (!strstr(line, "DeviceId") || !u) return 0;
+    *dev = hex_after(line, "DeviceId");
+    *user = (int32_t)(uint32_t)hex_after(u, "UserId");
+    return *dev != 0;
+}
+
+/* The console says who uses a pad now: that user is the one signed out when
+ * the pad is switched off. No user (0 or -1, a pad set free) keeps the last
+ * one, so that a pad whose user signed out is still judged by that user. */
+void vpad_owner_changed(uint64_t dev, int32_t user)
+{
+    int i;
+
+    if (user == 0 || user == -1) return;
+    for (i = 0; i < HOST_MAX_PADS; i++) {
+        vslot *v = &g_slot[i];
+        char nm[40], was[40];
+        if (v->st != VP_READY || v->dev != dev || v->user == user) continue;
+        vpad_user_name(user, nm, sizeof nm);
+        vpad_user_name(v->user, was, sizeof was);
+        log_line("slot %d: device %#llx now used by user %#x \"%s\" (was %#x \"%s\")", i,
+                 (unsigned long long)dev, (unsigned)user, nm, (unsigned)v->user, was);
+        v->user = user;
+    }
 }
 
 /* Reads what the log has, a bounded amount per call. */
@@ -530,12 +567,86 @@ static void finish_identification(long now)
     v->st = VP_READY;
 }
 
+/* ---- who uses each pad, all the time ------------------------------------------
+ *
+ * The pad's user changes when someone picks another user for it on the console.
+ * The log server on TCP 3232 serves the kernel log to any number of clients, so
+ * one connection stays open for the owner lines. /dev/klog is never held for
+ * this: it has one reader. Without the server the user stays the bound one. */
+
+static int g_watch_fd = -1;
+static char g_wline[LINE_MAX_LEN];
+static size_t g_wlen;
+static long g_watch_retry_at;
+static int g_watch_logged = -1;         /* 1 open, 0 not: logged when it changes */
+
+static void owner_watch_open(long now)
+{
+    struct sockaddr_in sin;
+    int fd, ok;
+
+    if (now < g_watch_retry_at) return;
+    g_watch_retry_at = now + 5000;
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    memset(&sin, 0, sizeof sin);
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons(3232);
+    sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    ok = connect(fd, (struct sockaddr *)&sin, sizeof sin) == 0;
+    if (ok) {
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        g_watch_fd = fd;
+        g_wlen = 0;
+    } else {
+        close(fd);
+    }
+    if (ok != g_watch_logged) {
+        log_line(ok ? "vpad: watching the log server for the user of each pad"
+                    : "vpad: no log server on 3232: a pad keeps the user it was bound to");
+        g_watch_logged = ok;
+    }
+}
+
+static void owner_watch(long now)
+{
+    char buf[2048];
+    int rounds;
+
+    if (g_watch_fd < 0) {
+        owner_watch_open(now);
+        if (g_watch_fd < 0) return;
+    }
+    for (rounds = 0; rounds < 16; rounds++) {
+        ssize_t n = read(g_watch_fd, buf, sizeof buf), i;
+        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+            close(g_watch_fd);              /* the server went: connect again later */
+            g_watch_fd = -1;
+            g_watch_retry_at = now + 5000;
+            return;
+        }
+        if (n < 0) return;
+        for (i = 0; i < n; i++) {
+            uint64_t dev;
+            int32_t user;
+            if (buf[i] != '\n' && g_wlen < sizeof g_wline - 1) {
+                g_wline[g_wlen++] = buf[i];
+                continue;
+            }
+            g_wline[g_wlen] = '\0';
+            g_wlen = 0;
+            if (vpad_owner_line(g_wline, &dev, &user)) vpad_owner_changed(dev, user);
+        }
+    }
+}
+
 void vpad_poll(long now)
 {
     int i;
 
     if (!g_ready) return;
     ps_tick(now);
+    owner_watch(now);
     if (g_pending >= 0) {
         log_source_read();
         finish_identification(now);

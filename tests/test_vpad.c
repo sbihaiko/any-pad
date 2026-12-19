@@ -226,6 +226,24 @@ int main(void)
         CHECK(vpad_choose_user(none, 0x1111, 0x1111, "other") == -1);       /* nobody signed in */
     }
 
+    printf("vpad_owner_line: the console's owner line gives the device and the user\n");
+    {
+        uint64_t dev = 0;
+        int32_t user = 0;
+        CHECK(vpad_owner_line("<118>#LOGIN MGR# Receive Event : SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED "
+                              "[DeviceId:0x5b030c][UserId:0x10993c69]", &dev, &user) == 1);
+        CHECK(dev == 0x5b030c);
+        CHECK(user == 0x10993c69);
+        CHECK(vpad_owner_line("SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED [DeviceId:0x5b030c][UserId:0xffffffff]",
+                              &dev, &user) == 1);
+        CHECK(user == -1);
+        CHECK(vpad_owner_line("[Umm] processMbusEvent() event=DEVICE_OWNER_CHANGED deviceId=0x5b030c", &dev, &user) == 0);
+        CHECK(vpad_owner_line("SCE_MBUS_EVENT_DEVICE_ADDED [DeviceId:0x5b030c][type:1]", &dev, &user) == 0);
+        CHECK(vpad_owner_line("SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED [DeviceId:0x5b030c]", &dev, &user) == 0);
+        vpad_owner_changed(0x5b030c, 0x10993c69);       /* no ready slot: nothing changes */
+        CHECK(vpad_slot_user(0) == -1);
+    }
+
     printf("vpad_owner_left: a slot with no ready pad signs nobody out\n");
     vpad_owner_left(0);
     vpad_owner_left(-1);
