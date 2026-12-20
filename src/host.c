@@ -468,6 +468,18 @@ static void on_signaling(host_t *h, link_t *l, const unsigned char *d, int len)
             sig_send(h, l, SIG_CONN_RSP, id, r, 8);
             chan_send_cfg(h, l, ch);
             log_line("pad %s: accepted channel %#x", addr_str(l->addr), ch->psm);
+            /* A ready pad that opens its interrupt channel again has started
+             * over (an 8BitDo N30 Pro did it 18 s after reconnecting and then
+             * sent nothing): its wake-up sequence is sent again, once the
+             * channel is configured. */
+            if (l->ready && ch->psm == 0x13 && l->prof && l->prof->init_report) {
+                l->full = 0;
+                l->init_done = 0;
+                l->init_step = 0;
+                l->init_rounds = 0;
+                l->t_init = now_ms() + 300;
+                log_line("pad %s: opened its channels again; its wake-up sequence is sent again", addr_str(l->addr));
+            }
             break;
 
         case SIG_CONN_RSP:      /* dcid, scid, result, status */
@@ -1324,6 +1336,11 @@ static void on_found(host_t *h, const unsigned char *rec, const unsigned char *e
 
     if (now_ms() >= h->pair_until) return;
     if (h->discovery_blocked || is_banned(h, rec)) return;          /* banned: not even looked at */
+    {
+        int k;
+        for (k = 0; k < h->n_native; k++)
+            if (memcmp(h->native[k], rec, 6) == 0) return;          /* the system's, this search */
+    }
     if (!profile_class_is_gamepad(cod)) {
         log_line("inquiry: %s class %06x is not a gamepad, ignored", addr_str(rec), (unsigned)cod);
         return;
@@ -1575,6 +1592,16 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                 if (h->pair_until < hold) h->pair_until = hold;
                 log_line("pad %s: no answer to the call; calling it again (%d more after this)",
                          addr_str(l->addr), h->repage_left);
+            }
+            /* 0x0b: the controller already has a link to this pad, and it is
+             * not ours: the system connected it natively (a pad the PS5 knows,
+             * such as one in DualShock 4 mode). It is the system's: left alone
+             * for the rest of this search, not called again on every answer.
+             * A new search tries it again (it may come back in another mode). */
+            if (ev[2] == 0x0B && l->pairing && !l->le && !db_find(h, l->addr) && h->n_native < 8) {
+                memcpy(h->native[h->n_native++], l->addr, 6);
+                log_line("pad %s: already connected to the system (native pad), left alone for this search",
+                         addr_str(l->addr));
             }
             link_free(h, l);
             break;
@@ -2160,6 +2187,7 @@ int host_pair(host_t *h, int seconds)
 
     /* A fresh request or cancellation must not inherit an old candidate. */
     h->defer_at = 0;
+    h->n_native = 0;                    /* a pad the system held may come back in another mode */
     h->collision_blocked = 0;
     h->turned_down = 0;
     h->fresh_left = FRESH_LINK_TRIES;

@@ -43,6 +43,7 @@
 #include "ps5_sysinfo.h"
 #include "ps5_vpad.h"
 #include "userwatch.h"
+#include "stickcurve.h"
 #include "util.h"
 #include "version.h"
 #include "web.h"
@@ -128,7 +129,7 @@ static void on_signal(int sig)
 
 /* «Configure PS»: each slot's model, to find its combination. While the
  * user picks a new one on the menu, the old one is not applied. */
-static struct { uint16_t vid, pid; long capture_until; } g_pad_id[HOST_MAX_PADS];
+static struct { uint16_t vid, pid; long capture_until; int curve; } g_pad_id[HOST_MAX_PADS];
 
 static void on_connect(void *ud, int slot, const pad_info *info)
 {
@@ -137,6 +138,9 @@ static void on_connect(void *ud, int slot, const pad_info *info)
         g_pad_id[slot].vid = info->vid;
         g_pad_id[slot].pid = info->pid;
         g_pad_id[slot].capture_until = 0;
+        g_pad_id[slot].curve = stickcurve_load("/data/anypad/settings.txt", info->addr);
+        if (g_pad_id[slot].curve)
+            log_line("slot %d: stick curve %d for this pad (settings)", slot, g_pad_id[slot].curve);
     }
     if (vpad_add(slot)) notify(TR("AnyPad PS5: %s conectado", "AnyPad PS5: %s connected"), info->profile);
     else notify(TR("AnyPad PS5: %s conectado, pero sin mando virtual (ver el log)", "AnyPad PS5: %s connected, but no virtual controller (see the log)"), info->profile);
@@ -149,9 +153,13 @@ static void on_state(void *ud, int slot, const pad_state *st)
     (void)ud;
     if (slot >= 0 && slot < HOST_MAX_PADS && now_ms() >= g_pad_id[slot].capture_until)
         combo = pscombo_get(g_pad_id[slot].vid, g_pad_id[slot].pid);
-    if (combo && (st->buttons & combo) == combo) {
+    if ((combo && (st->buttons & combo) == combo) || (slot >= 0 && slot < HOST_MAX_PADS && g_pad_id[slot].curve)) {
         pad_state c = *st;
-        c.buttons = pscombo_apply(combo, c.buttons);
+        if (combo && (st->buttons & combo) == combo) c.buttons = pscombo_apply(combo, c.buttons);
+        if (g_pad_id[slot].curve) {
+            stickcurve_apply(g_pad_id[slot].curve, &c.lx, &c.ly);
+            stickcurve_apply(g_pad_id[slot].curve, &c.rx, &c.ry);
+        }
         vpad_update(slot, &c);
         return;
     }

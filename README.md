@@ -15,7 +15,7 @@ This repository is a fork of [elmonomalvad0/any-pad](https://github.com/elmonoma
 
 Tested on a PS5 with firmware 11.20, the Marvell/NXP Bluetooth chip (1286:2059) and an Xbox Wireless Controller (045e:02e0), with two signed-in users.
 
-| | Parent (0.9.5-beta) | This fork (0.9.13-beta) |
+| | Parent (0.9.5-beta) | This fork (0.9.17-beta) |
 |---|---|---|
 | User a new pad is bound to | The user chosen when AnyPad starts | The user on the screen when the pad connects (or `bind_user`) |
 | User of a pad after someone picks another user for it | Not tracked | Tracked live from the console's owner events |
@@ -24,6 +24,10 @@ Tested on a PS5 with firmware 11.20, the Marvell/NXP Bluetooth chip (1286:2059) 
 | Who uses each pad | Not shown | Shown on the page, in `/api/state` (`pads[].user`, `users`) and in the log |
 | Bind to a user who signed out | Fails with `0x809b0081` | The signed-in list is read again before each bind |
 | Paired pads after a restart | Forgotten: every run starts clean | Kept (`keep_pairs`, on by default): a paired pad reconnects by itself |
+| Pad the system already holds | Called again on every search | Left alone for the rest of the search (status `0x0b`) |
+| Switch Pro stick range | Fixed scale | Each direction learns its real travel, so a short stick still reaches the full value |
+| Switch Pro pad that reopens its channels | Freezes | Gets its wake-up sequence again |
+| Stick response curve | None | Per pad, by Bluetooth address (`stick_curve`) |
 
 ### How the fork knows who uses a pad
 
@@ -41,11 +45,14 @@ The settings file is `/data/anypad/settings.txt`, one `key=value` per line:
 | `disconnect_on_logout` | `0` | Disconnect a pad when its user signs out (the pad stays paired) |
 | `keep_pairs` | `1` | Keep paired pads in `/data/anypad/pads.db` between runs; `0` pairs anew every run, as the parent does |
 
+A response curve for the sticks of one pad takes a line of its own, `stick_curve <address> <0..100>`, for example `stick_curve E4:17:D8:64:58:25 50`. `0` is straight and `100` is square. The curve gives finer control near the centre and keeps the full value at the edge. It suits a pad that sends its full value at about half its travel, such as an 8BitDo SN30 Pro on firmware 2.07. The curve applies when the pad connects.
+
 The optional file `/data/anypad/bind_user` holds `other` or a hexadecimal user id. It overrides the user that a new pad is bound to.
 
 ### Known limits
 
 - An Xbox controller cannot be switched off over Bluetooth. After a disconnect it blinks until it times out.
+- An 8BitDo SN30 Pro in Switch mode freezes when it reconnects by itself. Use its Android mode (**B + Start**), which reconnects well. A button map for that mode goes in `/data/anypad/maps/2DC8_6101.map` (see `maps/EXAMPLE.map`).
 - The translated READMEs still describe the parent project only.
 
 ---

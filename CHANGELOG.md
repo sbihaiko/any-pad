@@ -5,6 +5,30 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.17-beta (19 December 2026 / 19 diciembre 2026)
+
+A response curve for the sticks of one pad, chosen by its Bluetooth address: `stick_curve <address> <0..100>` in `/data/anypad/settings.txt` (0 straight, 100 square). Some pads (an 8BitDo SN30 Pro on firmware 2.07) send their full value at about half their travel; the curve gives finer control near the centre and keeps the full value where the pad reaches it. Also: a log line with the raw travel of each stick direction on Switch-mode pads.
+
+Una curva de respuesta para los sticks de un mando, elegido por su dirección Bluetooth: `stick_curve <dirección> <0..100>` en `/data/anypad/settings.txt` (0 recta, 100 cuadrada). Algunos mandos (un 8BitDo SN30 Pro con firmware 2.07) envían su valor máximo a mitad de recorrido; la curva da un control más fino cerca del centro y mantiene el máximo donde el mando lo alcanza. Además: una línea de registro con el recorrido bruto de cada dirección de stick en mandos en modo Switch.
+
+## 0.9.16-beta (19 December 2026 / 19 diciembre 2026)
+
+Fix: a ready pad that opened its HID channels again (an 8BitDo N30 Pro in Switch mode did it 18 s after reconnecting) froze: it waited for its wake-up sequence, which was only sent once. The sequence is now sent again when a ready pad opens its interrupt channel again.
+
+Corrección: un mando listo que volvía a abrir sus canales HID (un 8BitDo N30 Pro en modo Switch lo hizo 18 s después de reconectar) se quedaba congelado: esperaba su secuencia de arranque, que solo se enviaba una vez. Ahora la secuencia se envía de nuevo cuando un mando listo vuelve a abrir su canal de interrupción.
+
+## 0.9.15-beta (19 December 2026 / 19 diciembre 2026)
+
+Fix: on Switch-mode pads whose sticks travel further than a Pro Controller's (8BitDo N30 Pro), the sticks reached their full value at about half their travel. Each direction of each stick is now scaled by the travel it has shown (at least the usual 1600 raw units): once pushed to its end, that end is the full value.
+
+Corrección: en mandos en modo Switch cuyos sticks recorren más que los de un Pro Controller (8BitDo N30 Pro), los sticks llegaban al valor máximo a mitad de recorrido. Ahora cada dirección de cada stick se escala por el recorrido que ha mostrado (al menos las 1600 unidades habituales): tras llevarla hasta el final una vez, ese final es el valor máximo.
+
+## 0.9.14-beta (19 December 2026 / 19 diciembre 2026)
+
+Pads the system holds are left to it. When a pad found in a search answers `0x0b` (the Bluetooth controller already has a link to it, and not ours), the system connected it natively, such as an 8BitDo pad in DualShock 4 mode. AnyPad PS5 logs `already connected to the system (native pad)` and does not call it again in that search, instead of calling it on every answer until the search ends. The next search tries it again, as it may come back in another mode.
+
+Los mandos que tiene el sistema se le dejan. Cuando un mando encontrado en una búsqueda responde `0x0b` (el controlador Bluetooth ya tiene un enlace con él, y no es nuestro), el sistema lo conectó de forma nativa, como un mando 8BitDo en modo DualShock 4. AnyPad PS5 escribe `already connected to the system (native pad)` y no lo vuelve a llamar en esa búsqueda, en vez de llamarlo en cada respuesta hasta el final. La siguiente búsqueda lo intenta de nuevo, ya que puede volver en otro modo.
+
 ## 0.9.13-beta (19 December 2026 / 19 diciembre 2026)
 
 Paired pads are kept between runs and console restarts (`keep_pairs`, on by default). A paired pad switched on after a restart calls the console, and AnyPad PS5 takes it back without pairing again. The store is `/data/anypad/pads.db`; the page's Forget removes one pad. `keep_pairs=0` in `/data/anypad/settings.txt` brings back the parent's clean session per run.

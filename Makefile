@@ -58,6 +58,10 @@ $(BUILD)/test_vpad: src/ps5_vpad.c src/log.c src/util.c tests/test_vpad.c | $(BU
 $(BUILD)/test_config: src/config.c src/hotkey.c src/netinfo.c src/log.c src/util.c tests/test_config.c | $(BUILD)
 	cc $(HOST_CFLAGS) -o $@ $^
 
+# The sticks' response curve for one pad.
+$(BUILD)/test_stickcurve: src/stickcurve.c tests/test_stickcurve.c | $(BUILD)
+	cc $(HOST_CFLAGS) -o $@ $^
+
 # Which pad's user has signed out.
 $(BUILD)/test_userwatch: src/userwatch.c tests/test_userwatch.c | $(BUILD)
 	cc $(HOST_CFLAGS) -o $@ $^
@@ -78,7 +82,7 @@ $(BUILD)/test_launcher: src/launcher.c src/icon_data.c tests/test_launcher.c | $
 $(BUILD)/test_usb: src/usb_desc.c src/evstream.c tests/test_usb.c | $(BUILD)
 	cc $(HOST_CFLAGS) -o $@ $^
 
-test: $(BUILD)/test_hearbridge $(BUILD)/test_usb $(BUILD)/test_lock $(BUILD)/test_config $(BUILD)/test_vpad $(BUILD)/test_crypto $(BUILD)/test_profiles $(BUILD)/test_host $(BUILD)/test_le $(BUILD)/test_compat $(BUILD)/test_web $(BUILD)/test_launcher $(BUILD)/test_userwatch
+test: $(BUILD)/test_hearbridge $(BUILD)/test_usb $(BUILD)/test_lock $(BUILD)/test_config $(BUILD)/test_vpad $(BUILD)/test_crypto $(BUILD)/test_profiles $(BUILD)/test_host $(BUILD)/test_le $(BUILD)/test_compat $(BUILD)/test_web $(BUILD)/test_launcher $(BUILD)/test_userwatch $(BUILD)/test_stickcurve
 	./$(BUILD)/test_usb
 	./$(BUILD)/test_lock
 	./$(BUILD)/test_config
@@ -91,6 +95,7 @@ test: $(BUILD)/test_hearbridge $(BUILD)/test_usb $(BUILD)/test_lock $(BUILD)/tes
 	./$(BUILD)/test_web
 	./$(BUILD)/test_launcher
 	./$(BUILD)/test_userwatch
+	./$(BUILD)/test_stickcurve
 	./$(BUILD)/test_hearbridge
 
 # Malformed input through every parser, under the sanitizers.

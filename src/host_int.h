@@ -262,6 +262,8 @@ struct host {
     char ban_path[256];             /* ban.txt: addresses the search must never look at */
     unsigned char ban[16][6];
     int n_ban;
+    unsigned char native[8][6];     /* pads the system holds (0x0b), left alone for this search */
+    int n_native;
     int discovery_blocked;          /* cannot safely remember another system pad */
     unsigned char collision_addr[6];
     int collision_blocked;          /* retry only on an explicit new search */
