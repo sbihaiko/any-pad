@@ -5,6 +5,6 @@
 #ifndef ANYPAD_VERSION_H
 #define ANYPAD_VERSION_H
 
-#define ANYPAD_VERSION "0.9.17-beta"
+#define ANYPAD_VERSION "0.9.20-beta"
 
 #endif

@@ -45,6 +45,9 @@ typedef struct hci_ops {
     /* Optional: the chip's USB vendor id (0x0E8D MediaTek, 0x1286
      * Marvell/NXP), 0 if not known. NULL: not known. */
     int  (*chip_vendor)(void *ctx);
+    /* Optional: during the next yield, also stop taking ACL data (1) or not
+     * (0), so that a link the system is setting up loses none of its data. */
+    void (*yield_acl)(void *ctx, int on);
 } hci_ops;
 
 typedef struct {

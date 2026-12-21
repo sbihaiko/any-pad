@@ -74,6 +74,7 @@ hci_t  sim_hci(sim_t *s);
 /* Virtual clock, advanced by each pump. */
 long   sim_now(void);
 int    sim_diag_calls(void);
+int    sim_yield_acl(void);    /* last ACL choice for a yield: 1 left too, 0 kept, -1 never asked */
 int    sim_yields(void);       /* times the host left the events to the system */   /* times the host asked the transport for its self-report */
 
 void   sim_power_on(sim_t *s);      /* SIM_RECONNECT: page the host */

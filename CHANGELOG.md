@@ -5,6 +5,22 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.20-beta (19 December 2026 / 19 diciembre 2026)
+
+Diagnostics for the system's own pads (DualSense, DS4) that stop connecting once AnyPad has run, until a console restart. `settings.txt` keys `hci_mask`, `hci_ssp`, `hci_scan`, `hci_le` (1 by default, as always; 0 skips that write to the shared chip in setup), to find which write is to blame. The log counts the system's traffic that AnyPad reads and drops (ACL packets, completed-packet credits, connection and disconnection events, handles). The pause for the system no longer starts during setup or while closing: it cancelled AnyPad's own reads (the "57 reads ended with USB status 5").
+
+Result (19 December 2026, firmware 11.20): with all four keys at `0`, 60 s of run took 3049 ACL packets of the system's link and a Sony pad's connection request. A DualShock 4 did not reconnect until a console restart. Reading the shared chip alone is the cause, so AnyPad is out of the autoload and the next path is an external USB Bluetooth adapter.
+
+Resultado (19 de diciembre de 2026, firmware 11.20): con las cuatro claves en `0`, 60 s de ejecución tomaron 3049 paquetes ACL del enlace del sistema y una solicitud de conexión de un mando Sony. Un DualShock 4 no se reconectó hasta reiniciar la consola. La causa es solo la lectura del chip compartido; AnyPad sale del autoload y el próximo camino es un adaptador Bluetooth USB externo.
+
+Diagnóstico para los mandos del propio sistema (DualSense, DS4) que dejan de conectarse tras ejecutar AnyPad, hasta reiniciar la consola. Claves `hci_mask`, `hci_ssp`, `hci_scan`, `hci_le` en `settings.txt` (1 por defecto; 0 omite esa escritura en el chip compartido). El registro cuenta el tráfico del sistema que AnyPad lee y descarta. La pausa para el sistema ya no empieza durante la preparación ni al cerrar.
+
+## 0.9.19-beta (19 December 2026 / 19 diciembre 2026)
+
+The 0.9.18 rejection is gone: a DualSense turned down did not call again. Instead, when an unknown pad calls and no pad of AnyPad is in use, the pause for the system also leaves the ACL data, so the link the system sets up loses none of it. Stopping AnyPad during a pause now ends the pause first, so the page scan and the event mask are put back. New button on the page, "Connect DualSense" (`POST /api/dualsense`): AnyPad lets go of the Bluetooth chip entirely for 2 minutes, then takes it back by itself; its pads disconnect without signing anybody out.
+
+Se quita el rechazo de 0.9.18: un DualSense rechazado no volvía a llamar. En su lugar, cuando llama un mando desconocido y ningún mando de AnyPad está en uso, la pausa para el sistema deja también los datos ACL. Parar AnyPad durante una pausa la termina antes, para devolver el page scan y la máscara de eventos. Nuevo botón en la página, "Conectar DualSense" (`POST /api/dualsense`): AnyPad suelta el chip Bluetooth por completo durante 2 minutos y luego lo retoma solo; sus mandos se desconectan sin cerrar la sesión de nadie.
+
 ## 0.9.17-beta (19 December 2026 / 19 diciembre 2026)
 
 A response curve for the sticks of one pad, chosen by its Bluetooth address: `stick_curve <address> <0..100>` in `/data/anypad/settings.txt` (0 straight, 100 square). Some pads (an 8BitDo SN30 Pro on firmware 2.07) send their full value at about half their travel; the curve gives finer control near the centre and keeps the full value where the pad reaches it. Also: a log line with the raw travel of each stick direction on Switch-mode pads.

@@ -72,6 +72,7 @@ typedef struct {
     int n_functions;                /* how many the chip has, for the log */
     evstream es;
     long yield_until;               /* event reads left to the system until then */
+    int yield_acl;                  /* ACL reads left to the system too during the yield */
     int ev_want;                    /* event reads to keep pending (dialog mode: fewer when idle) */
     int ev_len;                     /* length asked of each event read (dialog mode) */
 
@@ -276,7 +277,7 @@ static void keep_reads_pending(usb_ctx *c)
     if (now_ms() >= c->yield_until) topup_reads(c);
     for (i = 0; i < c->n_event && i < c->ev_want && now_ms() >= c->yield_until; i++)
         if (!c->busy[i]) xfer_start(c, i, c->ev_len);
-    for (i = 0; i < c->n_acl; i++)
+    for (i = 0; i < c->n_acl && !(c->yield_acl && now_ms() < c->yield_until); i++)
         if (!c->busy[N_EVENT_RD + i]) xfer_start(c, N_EVENT_RD + i, ACL_BUF);
 }
 
@@ -410,14 +411,17 @@ static void op_yield(void *ctx, int ms)
     int i;
 
     c->yield_until = now_ms() + ms;
-    for (i = 0; i < c->n_event; i++) {
+    for (i = 0; i < N_EVENT_RD + N_ACL_RD; i++) {
+        int acl = i >= N_EVENT_RD;
+        if (acl ? (!c->yield_acl || i - N_EVENT_RD >= c->n_acl) : i >= c->n_event) continue;
         if (!c->busy[i]) continue;
         memset(&st, 0, sizeof st);
         st.ep_index = (uint8_t)i;
         ioctl(c->fd, USB_FS_STOP, &st);
     }
     reap(c);
-    log_line("usb: event reads left to the system for %d ms", ms);
+    if (ms > 0) log_line("usb: event%s reads left to the system for %d ms", c->yield_acl ? " and ACL" : "", ms);
+    else log_line("usb: reads taken back from the system");
 }
 
 static int op_next_event(void *ctx, unsigned char *out, int max)
@@ -581,9 +585,14 @@ static void default_endpoints(usb_ctx *c)
 
 static int op_chip_vendor(void *ctx);
 
+static void op_yield_acl(void *ctx, int on)
+{
+    ((usb_ctx *)ctx)->yield_acl = on;
+}
+
 static const hci_ops k_usb_ops = {
     op_cmd, op_acl_send, op_pump, op_next_event, op_next_acl, op_close, op_diag, op_yield, op_missing_reads,
-    op_event_reads, op_event_len, op_chip_vendor,
+    op_event_reads, op_event_len, op_chip_vendor, op_yield_acl,
 };
 
 /* Opens one device node and reads its device descriptor. */

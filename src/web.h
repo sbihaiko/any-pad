@@ -23,6 +23,7 @@ typedef struct {
     host_t **host;              /* the host; NULL until Bluetooth is up */
     volatile int *stop;         /* set to 1 to ask AnyPad PS5 to stop */
     volatile int *retry;        /* set to 1 to try the Bluetooth again */
+    volatile int *ds_window;    /* set to 1 to leave the Bluetooth to the system for a DualSense */
     volatile int *bt_state;     /* a WEB_BT_* */
     const char *bt_reason;      /* why not, when it failed (plain text) */
     const char *log_path;       /* tail served at /api/log */

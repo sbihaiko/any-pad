@@ -321,6 +321,13 @@ struct host {
     int ps_lightened;        /* times it was lightened in this run */
     int round_heard;         /* devices heard in the inquiry in progress */
     int mask_set;            /* our event mask is on the controller */
+    int setup_done;          /* setup() finished: the pause for the system may start */
+    int closing;             /* restore() running: no pause */
+    /* The system's traffic read here and dropped, counted for the log. */
+    long fg_ev[256];
+    long fg_acl;
+    unsigned fg_handles;     /* bit n: handle n (0..31) seen */
+    long fg_sum_logged, fg_log_at;
     unsigned ps_set_iv, ps_set_win; /* the light page scan we wrote */
     long ps_restore_at;      /* putting it back failed: try again then */
     int reads_now;           /* event reads the transport keeps now */
@@ -344,6 +351,9 @@ typedef struct {
     int trace;                  /* write every HCI event and command to the log */
     int idle_reads;             /* event reads kept while not pairing (all: 40) */
     int ev_len;                 /* bytes asked of each event read (16: one packet, as always) */
+    /* What setup() writes to the shared chip (settings.txt hci_*; 1 = as always).
+     * For finding which of them keeps the system's own pads from connecting. */
+    int hci_mask, hci_ssp, hci_scan, hci_le;
 } tune_t;
 extern tune_t g_tune;
 

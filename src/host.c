@@ -30,7 +30,13 @@ const char *addr_str(const unsigned char *a)
 /* mask_conn is off by default: leaving Connection Request out is not proven
  * to hand the call to the system, and could keep a DualSense from reconnecting
  * (external audit, 9 Oct). It stays as a dialog-mode experiment. */
-tune_t g_tune = { 1, PS_PAIR_INTERVAL, PS_PAIR_WINDOW, 0, 8, 0, HOST_EV_READS, 16 };
+tune_t g_tune = { 1, PS_PAIR_INTERVAL, PS_PAIR_WINDOW, 0, 8, 0, HOST_EV_READS, 16, 1, 1, 1, 1 };
+
+static void fg_note_handle(host_t *h, unsigned handle)
+{
+    handle &= 0x0FFF;
+    if (handle < 32) h->fg_handles |= 1u << handle;
+}
 
 static void log_hex(const char *what, unsigned op, const unsigned char *p, int len)
 {
@@ -1103,7 +1109,8 @@ static void on_acl(host_t *h, const unsigned char *pkt, int len)
     pb = (int)(hdr >> 12) & 3;
     dlen = (int)le16(pkt + 2);
     l = link_by_handle(h, hdr);
-    if (!l || 4 + dlen > len) return;   /* not ours, or cut short */
+    if (!l) { h->fg_acl++; fg_note_handle(h, hdr); return; }     /* not ours: counted */
+    if (4 + dlen > len) return;         /* cut short */
 
     if (pb == 1) {                      /* continuation */
         if (!l->rx_need || l->rx_len + dlen > (int)sizeof l->rx) {
@@ -1536,12 +1543,18 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                  * is being linked; once the pause ends, the next call starts another. */
                 /* Never while searching: the pause would blind the search for
                  * the pad being paired. */
-                if (h->hci.ops->yield && now_ms() >= h->pair_until && !h->pair_pending_s &&
+                if (h->hci.ops->yield && h->setup_done && !h->closing && now_ms() >= h->pair_until && !h->pair_pending_s &&
                     now_ms() - h->yield_at > T_YIELD) {
                     int k, linking = 0;
                     for (k = 0; k < HOST_MAX_PADS; k++)
                         if (h->links[k].used && !h->links[k].ready) linking = 1;
                     if (!linking) {
+                        /* With no pad of ours in use, ACL data is left too:
+                         * the link the system sets up then loses none of it.
+                         * A pad of ours in use keeps its data (it would freeze). */
+                        int ours = 0;
+                        for (k = 0; k < HOST_MAX_PADS; k++) if (h->links[k].used) ours = 1;
+                        if (h->hci.ops->yield_acl) h->hci.ops->yield_acl(h->hci.ctx, !ours);
                         h->yield_at = now_ms();
                         h->hci.ops->yield(h->hci.ctx, T_YIELD);
                     }
@@ -1577,6 +1590,12 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         break;
 
     case 0x03:  /* Connection Complete: status, handle, addr, type, enc */
+        if (len >= 13 && !link_by_addr(h, ev + 5)) {
+            h->fg_ev[0x03]++;
+            fg_note_handle(h, le16(ev + 3));
+            log_line("foreign: Connection Complete for %s, status %#04x, handle %#05x (the system's, dropped here)",
+                     addr_str(ev + 5), ev[2], le16(ev + 3) & 0x0FFF);
+        }
         if (len < 13 || !(l = link_by_addr(h, ev + 5)) || l->connected) break;
         if (ev[2] != 0) {
             log_line("pad %s: connection failed (status %#04x)", addr_str(l->addr), ev[2]);
@@ -1613,6 +1632,12 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         break;
 
     case 0x05:  /* Disconnection Complete: status, handle, reason */
+        if (len >= 6 && !link_by_handle(h, le16(ev + 3))) {
+            h->fg_ev[0x05]++;
+            fg_note_handle(h, le16(ev + 3));
+            log_line("foreign: Disconnection Complete, handle %#05x, reason %#04x (the system's, dropped here)",
+                     le16(ev + 3) & 0x0FFF, ev[5]);
+        }
         if (len < 6 || !(l = link_by_handle(h, le16(ev + 3)))) break;
         log_line("pad %s: disconnected (reason %#04x)", addr_str(l->addr), ev[5]);
         link_free(h, l);
@@ -1744,6 +1769,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
             int done = (int)le16(ev + 3 + i * 4 + 2);
             l = link_by_handle(h, le16(ev + 3 + i * 4));
             if (l) pool_done(pool_of(h, l), done);
+            else { h->fg_ev[0x13] += done; fg_note_handle(h, le16(ev + 3 + i * 4)); }
         }
         break;
 
@@ -2084,6 +2110,16 @@ void host_poll(host_t *h, int timeout_ms)
 
     pump(h, timeout_ms);
     now = now_ms();
+    if (now >= h->fg_log_at) {          /* the system's traffic dropped here, once a minute if any */
+        long sum = h->fg_acl + h->fg_ev[0x03] + h->fg_ev[0x05] + h->fg_ev[0x13];
+        h->fg_log_at = now + 60000;
+        if (sum != h->fg_sum_logged) {
+            h->fg_sum_logged = sum;
+            log_line("foreign: dropped so far: %ld ACL packets, %ld completed-packet credits, %ld connection and "
+                     "%ld disconnection events; handles seen %#010x", h->fg_acl, h->fg_ev[0x13], h->fg_ev[0x03],
+                     h->fg_ev[0x05], h->fg_handles);
+        }
+    }
     /* Event reads: all of them while pairing or waiting for a reply; while
      * idle, as many as the dialog mode says (all, unless changed). */
     if (!h->dead) {
@@ -2455,17 +2491,21 @@ static int setup(host_t *h)
     log_line("controller: %d ACL buffers of %u bytes", h->br.max, h->acl_mtu);
 
     if (!g_tune.mask_conn) mask[0] = 0xFF;
-    if (!hci_sync(h, OP_SET_EVENT_MASK, mask, 8)) return 0;
-    h->mask_set = 1;
+    log_line("controller: setup writes mask %d, ssp %d, scan %d, le %d (settings hci_*)",
+             g_tune.hci_mask, g_tune.hci_ssp, g_tune.hci_scan, g_tune.hci_le);
+    if (g_tune.hci_mask) {
+        if (!hci_sync(h, OP_SET_EVENT_MASK, mask, 8)) return 0;
+        h->mask_set = 1;
+    }
     if (g_tune.mask_conn)
         log_line("controller: calls to the console left to the system (event mask without Connection Request)");
-    if (!hci_sync(h, OP_READ_SSP_MODE, NULL, 0) || h->cc_len < 7 || h->cc[6] != 1) {
+    if (g_tune.hci_ssp && (!hci_sync(h, OP_READ_SSP_MODE, NULL, 0) || h->cc_len < 7 || h->cc[6] != 1)) {
         if (!hci_sync(h, OP_WRITE_SSP_MODE, one, 1)) return 0;
         log_line("controller: Simple Pairing turned on");
     }
     if (!hci_sync(h, OP_READ_SCAN_ENABLE, NULL, 0) || h->cc_len < 7) return 0;
     h->scan_orig = h->cc[6];
-    if (!(h->scan_orig & 0x02)) {
+    if (g_tune.hci_scan && !(h->scan_orig & 0x02)) {
         scan[0] = (unsigned char)(h->scan_orig | 0x02);
         if (!hci_sync(h, OP_WRITE_SCAN_ENABLE, scan, 1)) return 0;
         h->scan_set = scan[0];
@@ -2475,7 +2515,7 @@ static int setup(host_t *h)
     if (hci_sync(h, OP_READ_BD_ADDR, NULL, 0) && h->cc_len >= 12) memcpy(h->bdaddr, h->cc + 6, 6);
     log_line("controller address %s", addr_str(h->bdaddr));
     chip_report(h);
-    le_setup(h);
+    if (g_tune.hci_le) le_setup(h);
     return 1;
 }
 
@@ -2486,10 +2526,15 @@ static void restore(host_t *h)
     static const unsigned char mask_all[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };
     unsigned char scan[1];
 
-    if (!yielding(h, now_ms())) {
-        page_scan_restore(h);
-        if (h->mask_set && hci_sync(h, OP_SET_EVENT_MASK, mask_all, 8)) h->mask_set = 0;
+    h->closing = 1;
+    if (yielding(h, now_ms()) && h->hci.ops->yield) {
+        /* The replies below need our reads: the pause ends first, or the chip
+         * would stay as AnyPad set it (page scan, mask). */
+        h->hci.ops->yield(h->hci.ctx, 0);
+        h->yield_at = 0;
     }
+    page_scan_restore(h);
+    if (h->mask_set && hci_sync(h, OP_SET_EVENT_MASK, mask_all, 8)) h->mask_set = 0;
     le_shutdown(h);
     if (h->scan_set < 0) return;
     if (hci_sync(h, OP_READ_SCAN_ENABLE, NULL, 0) && h->cc_len >= 7 && h->cc[6] == h->scan_set) {
@@ -2526,6 +2571,7 @@ host_t *host_open(hci_t hci, const char *db_path, const host_events *ev)
         free(h);
         return NULL;
     }
+    h->setup_done = 1;
     /* An earlier run that was cut off may have left a search going on the
      * chip, which then refuses ours ("command disallowed") for a while. Ending
      * a search that is not running is harmless. */
@@ -2589,6 +2635,14 @@ int host_tune_set(host_t *h, const char *name, long v)
         if (h && h->hci.ops->event_len) h->hci.ops->event_len(h->hci.ctx, (int)v);
     } else if (strcmp(name, "trace") == 0 && (v == 0 || v == 1)) {
         g_tune.trace = (int)v;
+    } else if (strcmp(name, "hci_mask") == 0 && (v == 0 || v == 1)) {
+        g_tune.hci_mask = (int)v;
+    } else if (strcmp(name, "hci_ssp") == 0 && (v == 0 || v == 1)) {
+        g_tune.hci_ssp = (int)v;
+    } else if (strcmp(name, "hci_scan") == 0 && (v == 0 || v == 1)) {
+        g_tune.hci_scan = (int)v;
+    } else if (strcmp(name, "hci_le") == 0 && (v == 0 || v == 1)) {
+        g_tune.hci_le = (int)v;
     } else {
         return 0;
     }

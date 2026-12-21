@@ -11,11 +11,11 @@
 
 ## This fork: what differs from the parent project
 
-This repository is a fork of [elmonomalvad0/any-pad](https://github.com/elmonomalvad0/any-pad), based on its 0.9.5-beta. The fork is at **0.9.13-beta**. It adds console user handling: each pad follows the user who uses it, and a pad and its user leave together. Everything else is the parent project's work, and the sections below are the parent's README (only this section and [CHANGELOG.md](CHANGELOG.md) describe the fork).
+This repository is a fork of [elmonomalvad0/any-pad](https://github.com/elmonomalvad0/any-pad), based on its 0.9.5-beta. The fork is at **0.9.20-beta**. It adds console user handling: each pad follows the user who uses it, and a pad and its user leave together. Everything else is the parent project's work, and the sections below are the parent's README (only this section and [CHANGELOG.md](CHANGELOG.md) describe the fork).
 
 Tested on a PS5 with firmware 11.20, the Marvell/NXP Bluetooth chip (1286:2059) and an Xbox Wireless Controller (045e:02e0), with two signed-in users.
 
-| | Parent (0.9.5-beta) | This fork (0.9.17-beta) |
+| | Parent (0.9.5-beta) | This fork (0.9.20-beta) |
 |---|---|---|
 | User a new pad is bound to | The user chosen when AnyPad starts | The user on the screen when the pad connects (or `bind_user`) |
 | User of a pad after someone picks another user for it | Not tracked | Tracked live from the console's owner events |
@@ -48,6 +48,21 @@ The settings file is `/data/anypad/settings.txt`, one `key=value` per line:
 A response curve for the sticks of one pad takes a line of its own, `stick_curve <address> <0..100>`, for example `stick_curve E4:17:D8:64:58:25 50`. `0` is straight and `100` is square. The curve gives finer control near the centre and keeps the full value at the edge. It suits a pad that sends its full value at about half its travel, such as an 8BitDo SN30 Pro on firmware 2.07. The curve applies when the pad connects.
 
 The optional file `/data/anypad/bind_user` holds `other` or a hexadecimal user id. It overrides the user that a new pad is bound to.
+
+### The console's own Bluetooth chip: do not run
+
+The console shares its Bluetooth chip with the system, and each USB packet goes
+to one reader only. On firmware 11.20, AnyPad 0.9.20 ran 60 s with every chip
+write off (`hci_mask=0`, `hci_ssp=0`, `hci_scan=0`, `hci_le=0`). Reading alone
+did the damage: it took 3049 ACL packets of the system's link and a Sony pad's
+connection request. After it stopped, a DualShock 4 would not reconnect until a
+console restart. AnyPad is out of the autoload for this reason.
+
+The system's own devices do not help. `/dev/bt` takes management ioctls only
+(inquiry, connect, disconnect, PIN reply), and the console has no Bluetooth
+socket family (`socket(AF_BLUETOOTH)` gives `EAFNOSUPPORT`). The next path is a
+dedicated USB Bluetooth adapter (TP-Link UB500 with RTL8761B, or CSR 4.0), as
+HearBridge-PS5, BlueV and BlueBird already do.
 
 ### Known limits
 

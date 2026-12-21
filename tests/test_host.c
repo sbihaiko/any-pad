@@ -900,6 +900,7 @@ static void test_unknown_call_left_alone(void)
         CHECK(!sim_link_up(sim));
         CHECK(sim_rejects(sim) == 0);
         CHECK(sim_yields() - yields0 == 1);           /* stood aside for the system, but not while searching (round 1) */
+        if (round == 0) CHECK(sim_yield_acl() == 1);  /* no pad of ours in use: the ACL data is left too */
         run(h, 40000);                      /* the pause and after: not taken for a dead chip */
         CHECK(!host_transport_lost(h));
         host_close(h);

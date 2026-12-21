@@ -92,6 +92,9 @@ static const char g_version_tag[] __attribute__((used)) = "anypad-version " ANYP
 static volatile sig_atomic_t g_stop;
 static volatile int g_web_stop;         /* the menu's stop button */
 static volatile int g_retry;            /* the menu's retry button */
+static volatile int g_ds_window;        /* the menu's "Connect DualSense" button */
+static long g_ds_until;                 /* the Bluetooth is the system's until then (0: no window) */
+#define T_DS_WINDOW 120000              /* long enough to switch a DualSense on and see it answer */
 static volatile int g_bt_state = WEB_BT_TRYING;
 static char g_bt_reason[200];
 
@@ -352,6 +355,12 @@ int main(void)
     int disconnect_on_logout = userwatch_setting_load("/data/anypad/settings.txt");
     g_logout_on_pad_off = userwatch_flag("/data/anypad/settings.txt", "logout_on_pad_off", 1);
     g_keep_pairs = userwatch_flag("/data/anypad/settings.txt", "keep_pairs", 1);
+    {   /* what setup() may write to the shared chip (all 1: as always) */
+        static const char *const knobs[] = { "hci_mask", "hci_ssp", "hci_scan", "hci_le" };
+        size_t k;
+        for (k = 0; k < sizeof knobs / sizeof knobs[0]; k++)
+            host_tune_set(NULL, knobs[k], userwatch_flag("/data/anypad/settings.txt", knobs[k], 1));
+    }
 
     memset(uw, 0, sizeof uw);
     mkdir(STATE_DIR, 0755);
@@ -392,6 +401,7 @@ int main(void)
     wc.host = &g_host;
     wc.stop = &g_web_stop;
     wc.retry = &g_retry;
+    wc.ds_window = &g_ds_window;
     wc.bt_state = &g_bt_state;
     wc.bt_reason = g_bt_reason;
     wc.log_path = LOG_PATH;
@@ -514,8 +524,36 @@ int main(void)
         /* The Bluetooth: tries, loss, and the menu's retry button. */
         if (g_bt_state == WEB_BT_TRYING && now >= g_bt_next) bt_try(now);
         if (g_host && host_transport_lost(g_host)) bt_lost("sin respuesta del chip");
+        /* "Connect DualSense": AnyPad lets go of the Bluetooth chip entirely
+         * (every read, page scan and mask put back), so that a DualSense
+         * switched on meanwhile is the system's alone; it comes back by
+         * itself after the window, or at once with the retry button. Its
+         * pads are dropped without signing anybody out. */
+        if (g_ds_window) {
+            g_ds_window = 0;
+            if (g_host) {
+                log_line("DualSense window: Bluetooth left to the system for %d s", T_DS_WINDOW / 1000);
+                g_closing = 1;
+                host_close(g_host);
+                g_closing = 0;
+                g_host = NULL;
+                g_bt_state = WEB_BT_FAILED;
+                g_ds_until = now + T_DS_WINDOW;
+                snprintf(g_bt_reason, sizeof g_bt_reason,
+                         "Bluetooth del sistema durante %d s: enciende el DualSense ahora. AnyPad vuelve solo.", T_DS_WINDOW / 1000);
+                notify(TR("AnyPad PS5: enciende el DualSense ahora (%d s)", "AnyPad PS5: switch the DualSense on now (%d s)"), T_DS_WINDOW / 1000);
+            }
+        }
+        if (g_ds_until && now >= g_ds_until) {
+            g_ds_until = 0;
+            if (g_vpad_ok && g_bt_state == WEB_BT_FAILED && !g_host) {
+                log_line("DualSense window over: taking the Bluetooth back");
+                bt_begin();
+            }
+        }
         if (g_retry) {
             g_retry = 0;
+            g_ds_until = 0;
             if (g_vpad_ok && g_bt_state == WEB_BT_FAILED) {
                 log_line("retrying Bluetooth at the user's request");
                 bt_begin();

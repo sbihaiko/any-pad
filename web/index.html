@@ -226,6 +226,10 @@ pre { margin: 12px 0 0; max-height: 360px; overflow: auto; font-size: 12px; colo
         <span id="exithint" class="hint" data-t="exithint"></span>
       </div>
       <div class="row" style="margin-top:14px">
+        <button id="dualsense" data-t="ds"></button>
+        <span class="hint" data-t="dshint"></span>
+      </div>
+      <div class="row" style="margin-top:14px">
         <button id="stop" class="danger" data-t="stop"></button>
         <span class="hint" data-t="stophint"></span>
       </div>
@@ -262,6 +266,7 @@ const PAD_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stro
 /* Texts in the console's language (it comes with /api/state); English for any language not here. */
 const TEXT = {
   es: {
+    ds: "Conectar DualSense", dshint: "Deja el Bluetooth al sistema durante 2 minutos: enciende el DualSense entonces. Los mandos de AnyPad se desconectan y vuelven solos.",
     connecting: "conectando…", btna: "Bluetooth no disponible", retry: "Reintentar Bluetooth",
     retryhint: "El resto del menú y el log siguen funcionando.", pairh: "Emparejar",
     pairintro: "Pulsa <b>Emparejar</b> y pon el mando en modo emparejamiento (DualShock 4: Share + PS). Cuando la consola " +
@@ -289,6 +294,7 @@ const TEXT = {
     pickcount: "Elige primero cuántos botones.", save: "Guardar", remove: "Quitar", cancel: "Cancelar"
   },
   en: {
+    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "connecting…", btna: "Bluetooth not available", retry: "Retry Bluetooth",
     retryhint: "The rest of the menu and the log keep working.", pairh: "Pair",
     pairintro: "Press <b>Pair</b> and put the controller in pairing mode (DualShock 4: Share + PS). When the console asks " +
@@ -316,6 +322,7 @@ const TEXT = {
     pickcount: "First choose how many buttons.", save: "Save", remove: "Remove", cancel: "Cancel"
   },
   fr: {
+    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "connexion…", btna: "Bluetooth indisponible", retry: "Réessayer le Bluetooth",
     retryhint: "Le reste du menu et le journal continuent de fonctionner.", pairh: "Associer",
     pairintro: "Appuyez sur <b>Associer</b> et mettez la manette en mode association (DualShock 4 : Share + PS). Quand la console " +
@@ -343,6 +350,7 @@ const TEXT = {
     pickcount: "Choisissez d'abord le nombre de touches.", save: "Enregistrer", remove: "Supprimer", cancel: "Annuler"
   },
   it: {
+    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "connessione…", btna: "Bluetooth non disponibile", retry: "Riprova il Bluetooth",
     retryhint: "Il resto del menu e il log continuano a funzionare.", pairh: "Associa",
     pairintro: "Premi <b>Associa</b> e metti il controller in modalità di associazione (DualShock 4: Share + PS). Quando la console " +
@@ -370,6 +378,7 @@ const TEXT = {
     pickcount: "Scegli prima quanti tasti.", save: "Salva", remove: "Rimuovi", cancel: "Annulla"
   },
   pt: {
+    ds: "Ligar DualSense", dshint: "Deixa o Bluetooth ao sistema durante 2 minutos: ligue o DualSense nesse tempo. Os comandos do AnyPad desligam-se e voltam sozinhos.",
     connecting: "a ligar…", btna: "Bluetooth indisponível", retry: "Tentar o Bluetooth de novo",
     retryhint: "O resto do menu e o registo continuam a funcionar.", pairh: "Emparelhar",
     pairintro: "Prima <b>Emparelhar</b> e coloque o comando em modo de emparelhamento (DualShock 4: Share + PS). Quando a consola " +
@@ -397,6 +406,7 @@ const TEXT = {
     pickcount: "Escolha primeiro quantos botões.", save: "Guardar", remove: "Remover", cancel: "Cancelar"
   },
   de: {
+    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "verbinde…", btna: "Bluetooth nicht verfügbar", retry: "Bluetooth erneut versuchen",
     retryhint: "Der Rest des Menüs und das Protokoll funktionieren weiter.", pairh: "Koppeln",
     pairintro: "Drücke <b>Koppeln</b> und versetze den Controller in den Kopplungsmodus (DualShock 4: Share + PS). Wenn die Konsole " +
@@ -424,6 +434,7 @@ const TEXT = {
     pickcount: "Wähle zuerst, wie viele Tasten.", save: "Speichern", remove: "Entfernen", cancel: "Abbrechen"
   },
   ru: {
+    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "подключение…", btna: "Bluetooth недоступен", retry: "Повторить Bluetooth",
     retryhint: "Остальное меню и журнал продолжают работать.", pairh: "Сопряжение",
     pairintro: "Нажмите <b>Сопряжение</b> и переведите контроллер в режим сопряжения (DualShock 4: Share + PS). Когда консоль " +
@@ -451,6 +462,7 @@ const TEXT = {
     pickcount: "Сначала выберите количество кнопок.", save: "Сохранить", remove: "Удалить", cancel: "Отмена"
   },
   zh: {
+    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "正在连接…", btna: "蓝牙不可用", retry: "重试蓝牙",
     retryhint: "菜单的其余部分和日志仍可使用。", pairh: "配对",
     pairintro: "按 <b>配对</b>，并让手柄进入配对模式（DualShock 4：Share + PS）。当主机询问谁使用该手柄时，选择 " +
@@ -503,6 +515,7 @@ const TEXT = {
     pickcount: "請先選擇按鍵數量。", save: "儲存", remove: "移除", cancel: "取消"
   },
   ja: {
+    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "接続中…", btna: "Bluetooth を使用できません", retry: "Bluetooth を再試行",
     retryhint: "メニューのほかの部分とログは引き続き使えます。", pairh: "ペアリング",
     pairintro: "<b>ペアリング</b> を押して、コントローラーをペアリングモードにしてください（DualShock 4：Share + PS）。" +
@@ -530,6 +543,7 @@ const TEXT = {
     pickcount: "まずボタンの数を選んでください。", save: "保存", remove: "削除", cancel: "キャンセル"
   },
   ko: {
+    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "연결 중…", btna: "블루투스를 사용할 수 없음", retry: "블루투스 다시 시도",
     retryhint: "메뉴의 나머지 부분과 로그는 계속 작동합니다.", pairh: "페어링",
     pairintro: "<b>페어링</b>을 누르고 컨트롤러를 페어링 모드로 전환하세요(DualShock 4: Share + PS). 본체가 컨트롤러를 " +
@@ -557,6 +571,7 @@ const TEXT = {
     pickcount: "먼저 버튼 개수를 선택하세요.", save: "저장", remove: "삭제", cancel: "취소"
   },
   ar: {
+    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "جارٍ الاتصال…", btna: "البلوتوث غير متاح", retry: "إعادة محاولة البلوتوث",
     retryhint: "باقي القائمة والسجل يواصلان العمل.", pairh: "الإقران",
     pairintro: "اضغط <b>الإقران</b> وضع وحدة التحكم في وضع الإقران (DualShock 4: Share + PS). عندما يسأل الجهاز عمّن يستخدم " +
@@ -1136,6 +1151,10 @@ $("exit").onclick = () => {
   try { window.close(); } catch (e) {}
   setTimeout(() => { if (history.length > 1) history.back(); }, 250);
   setTimeout(() => { $("exithint").textContent = L.exitfail; }, 800);
+};
+$("dualsense").onclick = async () => {
+  try { await api("POST", "/api/dualsense"); } catch (e) {}
+  refresh();
 };
 $("stop").onclick = async () => {
   if (!confirm(L.stopq)) return;

@@ -808,11 +808,14 @@ int sim_diag_calls(void) { return g_diag_calls; }
 static int g_yields;
 static void op_yield(void *ctx, int ms) { g_yields++; ((sim_t *)ctx)->yield_until = sim_now() + ms; }
 int sim_yields(void) { return g_yields; }
+static int g_yield_acl = -1;
+static void op_yield_acl(void *ctx, int on) { (void)ctx; g_yield_acl = on; }
+int sim_yield_acl(void) { return g_yield_acl; }
 
 static void op_event_reads(void *ctx, int n) { ((sim_t *)ctx)->ev_reads = n; }
 
 static const hci_ops k_sim_ops = {
-    op_cmd, op_acl_send, op_pump, op_next_event, op_next_acl, op_close, op_diag, op_yield, NULL, op_event_reads, NULL, NULL,
+    op_cmd, op_acl_send, op_pump, op_next_event, op_next_acl, op_close, op_diag, op_yield, NULL, op_event_reads, NULL, NULL, op_yield_acl,
 };
 
 /* ---- public ---------------------------------------------------------------- */
