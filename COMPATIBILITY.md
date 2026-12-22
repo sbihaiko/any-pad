@@ -86,6 +86,7 @@ La disposición se lee del descriptor HID de cada mando y se corrige donde hace 
 | `2dc8:2100` | 8BitDo SN30 Pro for Xbox Cloud Gaming | 🧪 |
 | `2dc8:2101` | 8BitDo SN30 Pro for Xbox Cloud Gaming (2nd id) | 🧪 |
 | `2dc8:6101` | 8BitDo SN30 Pro (Android mode) | ✅ Verified / Verificado |
+| `2dc8:3019` | 8BitDo 64 (D mode, Bluetooth LE) | ✅ Verified / Verificado |
 | `2dc8:3012` | 8BitDo Ultimate 2.4G | 🧪 |
 | `1949:0403` | iPega 9-series | 🧪 |
 | `05ac:022c` | iPega 9-series (alternate id) | 🧪 |

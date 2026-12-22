@@ -5,6 +5,12 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.23-beta (21 December 2026 / 21 diciembre 2026)
+
+The page shows an 8BitDo 64 in D mode (`2dc8:3019`, Bluetooth LE) by its name. It works with the default mapping: the C buttons are the right stick. How the pad is read does not change.
+
+La página muestra el 8BitDo 64 en modo D (`2dc8:3019`, Bluetooth LE) por su nombre. Funciona con el mapa por defecto: los botones C son el stick derecho. La lectura del mando no cambia.
+
 ## 0.9.22-beta (21 December 2026 / 21 diciembre 2026)
 
 The page shows an 8BitDo SN30 Pro in Android mode (`2dc8:6101`) by its name instead of "Generic HID". How the pad is read does not change.
