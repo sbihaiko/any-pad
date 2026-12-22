@@ -5,6 +5,12 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.22-beta (21 December 2026 / 21 diciembre 2026)
+
+The page shows an 8BitDo SN30 Pro in Android mode (`2dc8:6101`) by its name instead of "Generic HID". How the pad is read does not change.
+
+La página muestra el 8BitDo SN30 Pro en modo Android (`2dc8:6101`) por su nombre en lugar de "Generic HID". La lectura del mando no cambia.
+
 ## 0.9.21-beta (21 December 2026 / 21 diciembre 2026)
 
 **Not tested on a console yet**: tested only on a computer, against simulators.
