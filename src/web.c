@@ -179,7 +179,7 @@ static void api_state(web_t *w, int fd)
 
     {
         static const char *const bt[] = { "trying", "ok", "failed" };
-        char reason[200], combo[100];
+        char reason[WEB_REASON_MAX], combo[100];
         uint32_t pb = 0;
         int perr = 0, readable = w->cfg.physical ? w->cfg.physical(&pb, &perr) : 0;
         int st = *w->cfg.bt_state;
@@ -406,10 +406,6 @@ static void handle(web_t *w, int fd, char *req)
         } else {
             respond_text(fd, 400, "{\"error\":\"not failed\"}");
         }
-    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/dualsense") == 0 && w->cfg.ds_window) {
-        log_line("web: DualSense window requested");
-        *w->cfg.ds_window = 1;
-        respond_text(fd, 200, "{\"ok\":true}");
     } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/stop") == 0) {
         log_line("web: stop requested");
         *w->cfg.stop = 1;

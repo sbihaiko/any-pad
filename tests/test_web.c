@@ -21,6 +21,7 @@ static int g_fail;
 /* A port per run, so two runs at once do not collide. */
 static int g_port;
 #define PORT g_port
+#define SERVER_REQ_MAX 8192             /* REQ_MAX in web.c */
 
 static host_t *g_host;
 static web_t *g_web;
@@ -55,11 +56,26 @@ static void run(int ms)
     }
 }
 
-/* Sends a raw request and serves it; returns the response (status line on). */
+/* Whether the server can answer this: it has the end of the headers, looked for
+ * as a string (a NUL byte hides it), or fills the server's buffer. */
+static int answerable(const char *raw, size_t rawlen)
+{
+    static char text[SERVER_REQ_MAX + 1];
+
+    if (rawlen >= SERVER_REQ_MAX) return 1;
+    memcpy(text, raw, rawlen);
+    text[rawlen] = '\0';
+    return strstr(text, "\r\n\r\n") != NULL;
+}
+
+/* Sends a raw request and serves it; returns the response (status line on).
+ * The host and the server get up to 400 turns either way. The real sleeps only
+ * let the loopback deliver: a request that cannot be answered gets a few. */
 static int request(const char *raw, size_t rawlen, char *out, int max)
 {
     struct sockaddr_in sin;
     int fd = socket(AF_INET, SOCK_STREAM, 0), n = 0, i;
+    int answer = answerable(raw, rawlen), sleeps = answer ? 400 : 5;
 
     memset(&sin, 0, sizeof sin);
     sin.sin_family = AF_INET;
@@ -77,10 +93,11 @@ static int request(const char *raw, size_t rawlen, char *out, int max)
         k = recv(fd, out + n, (size_t)(max - 1 - n), MSG_DONTWAIT);
         if (k > 0) n += (int)k;
         else if (k == 0) break;
-        usleep(1000);
+        if (i < sleeps) usleep(1000);
     }
     out[n] = '\0';
     close(fd);
+    CHECK(answer ? n > 0 : n == 0);
     return n;
 }
 
@@ -328,6 +345,7 @@ int main(void)
     CHECK(stop == 1);
 
     web_stop(g_web);
+    g_web = NULL;                                       /* host_close still calls the idle hook */
     host_close(g_host);
     sim_free(sim);
     printf(g_fail ? "%d check(s) failed\n" : "all web checks passed\n", g_fail);

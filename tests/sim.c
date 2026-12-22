@@ -60,6 +60,9 @@ struct sim {
     int ev_reads, left_to_system;   /* our event reads pending; events the "system" got */
     int incoming_pending;           /* the pad's own call to the console waits for an answer */
     int links_made;
+    int dedicated, resets, accepts, reject_reason, inq_mode, unowned, hold_credits, acl_sent;
+    int call_on_close, hold_accepts;
+    unsigned char bdaddr[6];        /* the controller's own address */
     int empty_left, sent_complete, early_calls, n_calls;     /* cut-short answers still to send; a complete one sent; calls made before it */
 };
 
@@ -447,6 +450,8 @@ static void on_host_sdp(sim_t *s, const unsigned char *d, int n)
 
 /* ---- hci_ops ------------------------------------------------------------- */
 
+static void hang_up(sim_t *s, unsigned char reason);
+
 static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
 {
     sim_t *s = ctx;
@@ -456,6 +461,18 @@ static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
     if (s->deaf) return 1;
     trace_tx(s, op, p, plen);
     switch (op) {
+    case 0x0C03:        /* Reset */
+        s->resets++;
+        s->scan = s->ssp = s->inq_mode = 0;
+        memset(s->evmask, 0, sizeof s->evmask);
+        s->connected = s->enc = 0;
+        s->sdp.st = s->ctrl.st = s->intr.st = RC_CLOSED;
+        cmd_ok(s, op);
+        break;
+    case 0x0C45:        /* Write Inquiry Mode */
+        s->inq_mode = p[0];
+        cmd_ok(s, op);
+        break;
     case 0x0C55: {      /* Read Simple Pairing Mode */
         unsigned char r[2] = { 0, (unsigned char)s->ssp };
         cmd_complete(s, op, r, 2);
@@ -551,6 +568,7 @@ static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
         break;
     case 0x040A:        /* Reject Connection Request */
         s->rejects++;
+        s->reject_reason = p[6];
         if (s->incoming_pending && memcmp(p, s->pad.addr, 6) == 0) {
             unsigned char f[11];
             s->incoming_pending = 0;
@@ -567,6 +585,9 @@ static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
         }
         break;
     case 0x0409:        /* Accept Connection Request */
+        s->accepts++;
+        if (s->hold_accepts) break;
+        s->incoming_pending = 0;
         cmd_status(s, op, 0);
         conn_complete(s);
         /* A pad reconnecting by itself authenticates itself. */
@@ -581,7 +602,7 @@ static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
         ev_addr(s, s->pad.legacy_pin ? 0x16 : 0x31);   /* PIN Code Request, or IO Capability Request */
         break;
     case 0x040D: {      /* PIN Code Reply: address, length, PIN */
-        static const unsigned char host[6] = { 0x66, 0x55, 0x44, 0x33, 0x22, 0x11 };
+        const unsigned char *host = s->bdaddr;
         s->pins++;
         cmd_ok(s, op);
         if (s->pad.legacy_pin == 1) s->pin_ok = p[6] == 6 && memcmp(p + 7, host, 6) == 0;
@@ -595,10 +616,9 @@ static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
         break;
     }
     case 0x1009: {      /* Read BD_ADDR: this controller's own address */
-        static const unsigned char host[6] = { 0x66, 0x55, 0x44, 0x33, 0x22, 0x11 };
         unsigned char r[7];
         r[0] = 0;
-        memcpy(r + 1, host, 6);
+        memcpy(r + 1, s->bdaddr, 6);
         cmd_complete(s, op, r, 7);
         break;
     }
@@ -623,6 +643,9 @@ static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
             } else {
                 ev_handle(s, 0x06, 0, 0, 0);
             }
+        } else if (s->pad.hangs_up) {
+            if (s->pad.hangs_up_twice) ev_handle(s, 0x06, (unsigned char)s->pad.hangs_up, 0, 0);
+            hang_up(s, (unsigned char)s->pad.hangs_up);
         } else {
             ev_handle(s, 0x06, 0x05, 0, 0);     /* authentication failure */
         }
@@ -634,6 +657,11 @@ static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
         break;
     case 0x0406:        /* Disconnect */
         s->disconnect_requests++;
+        if (s->dedicated && le16(p) != HANDLE) {
+            s->unowned++;
+            cmd_status(s, op, 0);
+            break;
+        }
         if (s->stale) {
             if (le16(p) == s->stale - 1) {
                 s->stale = 0;
@@ -646,6 +674,7 @@ static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
         }
         cmd_status(s, op, 0);
         sim_disconnect(s);
+        if (s->call_on_close) sim_power_on(s);
         break;
     default:
         cmd_ok(s, op);
@@ -668,10 +697,11 @@ static int op_acl_send(void *ctx, const unsigned char *pkt, int len)
     cid = le16(pkt + 6);
     d = pkt + 8;
 
+    s->acl_sent++;
     ncp[0] = 1;
     put16(ncp + 1, HANDLE);
     put16(ncp + 3, 1);
-    event(s, 0x13, ncp, 5);
+    if (!s->hold_credits) event(s, 0x13, ncp, 5);
 
     if (cid == 1) on_host_signaling(s, d, n);
     else if (cid == RCID_SDP && s->sdp.st == RC_OPEN) on_host_sdp(s, d, n);
@@ -814,8 +844,11 @@ int sim_yield_acl(void) { return g_yield_acl; }
 
 static void op_event_reads(void *ctx, int n) { ((sim_t *)ctx)->ev_reads = n; }
 
+static int op_dedicated(void *ctx) { return ((sim_t *)ctx)->dedicated; }
+
 static const hci_ops k_sim_ops = {
     op_cmd, op_acl_send, op_pump, op_next_event, op_next_acl, op_close, op_diag, op_yield, NULL, op_event_reads, NULL, NULL, op_yield_acl,
+    op_dedicated,
 };
 
 /* ---- public ---------------------------------------------------------------- */
@@ -830,6 +863,7 @@ sim_t *sim_new(const sim_pad *pad)
     s->ps_iv = 0x0800;
     s->ev_reads = 40;
     s->ps_win = 0x0012;
+    memcpy(s->bdaddr, "\x66\x55\x44\x33\x22\x11", 6);
     s->drop_count = pad->seed;
     s->sdp = (rchan){ 0x01, RCID_SDP, 0, RC_CLOSED, 0, 0, 0 };
     s->ctrl = (rchan){ 0x11, RCID_CTRL, 0, RC_CLOSED, 0, 0, 0 };
@@ -850,6 +884,7 @@ void sim_power_on(sim_t *s)
 {
     unsigned char p[10];
 
+    if (s->dedicated && !(s->scan & 0x02)) return;      /* nobody listens */
     memcpy(p, s->pad.addr, 6);
     p[6] = (unsigned char)s->pad.cod;
     p[7] = (unsigned char)(s->pad.cod >> 8);
@@ -858,14 +893,16 @@ void sim_power_on(sim_t *s)
     event(s, 0x04, p, 10);
 }
 
-void sim_disconnect(sim_t *s)
+void sim_disconnect(sim_t *s) { hang_up(s, 0x13); }
+
+static void hang_up(sim_t *s, unsigned char reason)
 {
     unsigned char p[4];
 
     if (!s->connected) return;
     p[0] = 0;
     put16(p + 1, HANDLE);
-    p[3] = 0x13;
+    p[3] = reason;
     event(s, 0x05, p, 4);
     s->connected = s->enc = s->got_output = s->got_feature = 0;
     s->sdp.st = s->ctrl.st = s->intr.st = RC_CLOSED;
@@ -952,3 +989,28 @@ int sim_create_requests(const sim_t *s) { return s->create_requests; }
 int sim_channel_requests(const sim_t *s) { return s->channel_requests; }
 unsigned sim_tx_hash(const sim_t *s) { return s->tx_hash; }
 int sim_cfg_responses(const sim_t *s) { return s->cfg_responses; }
+
+void sim_dedicated(sim_t *s, const unsigned char bdaddr[6])
+{
+    s->dedicated = 1;
+    memcpy(s->bdaddr, bdaddr, 6);
+}
+
+int sim_resets(const sim_t *s) { return s->resets; }
+int sim_accepts(const sim_t *s) { return s->accepts; }
+int sim_reject_reason(const sim_t *s) { return s->reject_reason; }
+int sim_inquiry_mode(const sim_t *s) { return s->inq_mode; }
+int sim_unowned(const sim_t *s) { return s->unowned; }
+void sim_hold_credits(sim_t *s, int on) { s->hold_credits = on; }
+void sim_call_on_close(sim_t *s, int on) { s->call_on_close = on; }
+
+void sim_hold_accepts(sim_t *s, int on)
+{
+    if (s->hold_accepts && !on) {
+        conn_complete(s);
+        ev_addr(s, 0x17);
+    }
+    s->hold_accepts = on;
+}
+
+int sim_acl_sent(const sim_t *s) { return s->acl_sent; }

@@ -64,12 +64,30 @@ typedef struct {
     /* The first N inquiry answers come cut short (no data), as when another
      * reader of the chip takes the rest of the event. */
     int eir_empty_rounds;
+    /* Given a key that is not its own, it hangs up with this reason and no
+     * authentication result comes. 0: the authentication fails. */
+    int hangs_up;
+    int hangs_up_twice;     /* ... and the authentication ends with that status too, just before */
     unsigned seed;
 } sim_pad;
 
 sim_t *sim_new(const sim_pad *pad);
 void   sim_free(sim_t *s);
 hci_t  sim_hci(sim_t *s);
+
+/* The controller is the host's alone (hci_ops.dedicated); call it before
+ * host_open. A pad's call then only arrives while page scan is on. */
+void   sim_dedicated(sim_t *s, const unsigned char bdaddr[6]);
+int    sim_resets(const sim_t *s);
+int    sim_accepts(const sim_t *s);
+int    sim_reject_reason(const sim_t *s);       /* of the last call turned down */
+int    sim_inquiry_mode(const sim_t *s);
+int    sim_unowned(const sim_t *s);             /* Disconnect commands for handles that are not the pad's */
+void   sim_hold_credits(sim_t *s, int on);      /* no packet is reported sent */
+int    sim_acl_sent(const sim_t *s);
+void   sim_call_on_close(sim_t *s, int on);     /* the pad calls again as soon as the host closes its link */
+void   sim_hold_accepts(sim_t *s, int on);      /* 1: accepted calls get no answer (the test injects their status);
+                                                 * 0: the pad's own, accepted meanwhile, completes */
 
 /* Virtual clock, advanced by each pump. */
 long   sim_now(void);

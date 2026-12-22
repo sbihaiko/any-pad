@@ -169,7 +169,7 @@ void le_setup(host_t *h)
      * enhanced connection complete. */
     static const uint8_t mask[8] = { 0xFF, 0x03, 0, 0, 0, 0, 0, 0 };
     /* Active scanning (names come in scan responses), 60 ms every 60 ms. */
-    static const uint8_t scan[7] = { 0x01, 0x60, 0x00, 0x60, 0x00, 0x00, 0x00 };
+    uint8_t scan[7] = { 0x01, 0x60, 0x00, 0x60, 0x00, 0x00, 0x00 };
 
     if (!hci_sync(h, OP_LE_SET_EVENT_MASK, mask, 8)) {
         log_line("le: the controller does not do LE");
@@ -184,6 +184,9 @@ void le_setup(host_t *h)
         h->lep.credits = h->lep.max = h->cc[8];
         log_line("le: %d LE buffers of %u bytes", h->lep.max, h->le_mtu);
     }
+    /* A dedicated controller listens for Classic pads' calls all the time,
+     * also while it scans for paired LE ones: half of the radio is left. */
+    if (h->dedicated) scan[3] = 0x30;
     hci_sync(h, OP_LE_SET_SCAN_PARAMS, scan, 7);
     /* Answered by an LE event; without it, pairing falls back to legacy. */
     send_cmd(h, OP_LE_READ_LOCAL_P256, NULL, 0);
@@ -331,7 +334,8 @@ void le_on_create_status(host_t *h, int status)
         if (h->links[i].used && h->links[i].le && !h->links[i].connected && h->links[i].le_s.create_out)
             l = &h->links[i];
     if (!l) {
-        if (status) log_line("le: someone else's connection attempt was refused (status %#04x)", status);
+        if (status) log_line("le: %s connection attempt was refused (status %#04x)",
+                             h->dedicated ? "a given-up" : "someone else's", status);
         return;
     }
     e = &l->le_s;
@@ -458,6 +462,7 @@ void le_on_meta(host_t *h, const unsigned char *ev, int len)
     case 0x0A:  /* Enhanced Connection Complete */
         if (len < 12) break;
         l = link_by_addr(h, ev + 6);
+        if (h->dedicated && ev[1] == 0 && (!l || !l->le)) drop_unowned(h, le16(ev + 2));
         if (!l || !l->le || l->connected) break;
         if (ev[1] == 0x02 && l->le_s.retry_at) break;  /* the attempt we cancelled ended */
         if (ev[1] != 0) {
@@ -784,7 +789,10 @@ static void on_smp(host_t *h, link_t *l, const uint8_t *d, int n)
     case SMP_SECURITY_REQ:              /* the pad asks for security */
         if (!l->enc_on && e->bonded && !e->enc_sent) {
             db_rec *r = link_db(h, l);
-            if (r) start_encryption(h, l, r->key, r->rand, r->ediv);
+            if (r) {
+                start_encryption(h, l, r->key, r->rand, r->ediv);
+                l->key_sent = 1;
+            }
         }
         break;
 
@@ -804,6 +812,7 @@ void le_on_encryption(host_t *h, link_t *l, int status, int on)
         if (!l->enc_on) log_line("le pad %s: link encrypted", addr_str(l->addr));
         l->enc_on = 1;
         l->auth_ok = 1;
+        key_worked(h, l);
         if (e->smp == SMP_ENCRYPTING) {
             e->smp = SMP_KEYS;
             e->t_smp = now_ms();
@@ -817,6 +826,7 @@ void le_on_encryption(host_t *h, link_t *l, int status, int on)
         log_line("le pad %s: it forgot us; pair it again", addr_str(l->addr));
         db_forget(h, link_id_addr(l));
     }
+    key_failed(h, l, status);
     link_disconnect(h, l, "encryption failed");
 }
 
@@ -1283,6 +1293,7 @@ void le_step(host_t *h, link_t *l, long now)
                 link_disconnect(h, l, "no stored key");
             } else if (!e->enc_sent) {
                 start_encryption(h, l, r->key, r->rand, r->ediv);
+                l->key_sent = 1;
             } else if (now - e->t_enc > T_ENC) {
                 link_disconnect(h, l, "encryption not answered");
             }

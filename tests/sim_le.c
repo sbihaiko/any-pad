@@ -50,7 +50,7 @@ struct sim_le {
     uint16_t mtu, cccd;
     int outputs, blob_reads;
     int identity;               /* 1: IRK received, 2: and the address */
-    int creates, cancels;
+    int creates, cancels, unowned;
     int awake;
     uint8_t last_out[64];
     int last_out_len;
@@ -672,7 +672,8 @@ static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
             enc_change(s, 0);
         } else {
             s->error = "encryption with the wrong key";
-            enc_change(s, 0x06);
+            if (s->pad.hangs_up) disconnect(s, (unsigned char)s->pad.hangs_up);
+            else enc_change(s, s->pad.enc_status ? (uint8_t)s->pad.enc_status : 0x06);
         }
         break;
     case 0x2025:
@@ -691,6 +692,10 @@ static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
         break;
     case 0x0406:
         cmd_status(s, op, 0);
+        if (le16(p) != HANDLE) {
+            s->unowned++;
+            break;
+        }
         disconnect(s, 0x16);
         break;
     case 0x2013:
@@ -775,7 +780,10 @@ static int op_next_acl(void *ctx, unsigned char *out, int max)
 
 static void op_close(void *ctx) { (void)ctx; }
 
-static const hci_ops k_ops = { op_cmd, op_acl_send, op_pump, op_next_event, op_next_acl, op_close, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+static int op_dedicated(void *ctx) { return ((sim_le_t *)ctx)->pad.dedicated; }
+
+static const hci_ops k_ops = { op_cmd, op_acl_send, op_pump, op_next_event, op_next_acl, op_close, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                               op_dedicated };
 
 /* ---- public ------------------------------------------------------------------ */
 
@@ -811,6 +819,8 @@ void sim_le_power_off(sim_le_t *s)
     s->powered = 0;
 }
 
+void sim_le_forget(sim_le_t *s) { s->bonded = 0; }
+
 void sim_le_power_on(sim_le_t *s)
 {
     s->powered = 1;
@@ -830,6 +840,7 @@ int sim_le_outputs(const sim_le_t *s) { return s->outputs; }
 int sim_le_identity(const sim_le_t *s) { return s->identity == 2; }
 int sim_le_creates(const sim_le_t *s) { return s->creates; }
 int sim_le_cancels(const sim_le_t *s) { return s->cancels; }
+int sim_le_unowned(const sim_le_t *s) { return s->unowned; }
 int sim_le_blob_reads(const sim_le_t *s) { return s->blob_reads; }
 const char *sim_le_error(const sim_le_t *s) { return s->error; }
 

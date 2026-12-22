@@ -1,10 +1,11 @@
 /* AnyPad PS5 -- Bluetooth game controllers on the PlayStation 5.
  *
- * Pads from other consoles and brands connect to the console's own
- * Bluetooth chip, beside the DualSense, and appear to games as DualSense
- * controllers of the main user.
+ * Pads from other consoles and brands connect to a USB Bluetooth adapter of
+ * their own, and appear to games as DualSense controllers. The console's own
+ * Bluetooth chip, which the DualSense uses, is never touched.
  *
- *   hci_usb.c   the Bluetooth chip, shared with the system's driver
+ *   hci_usb.c   finds and opens the adapter (bt_pick.c: which devices are one)
+ *   rtl_fw.c    loads the adapter's firmware, from /data/anypad/firmware
  *   host.c      pairing, reconnection, L2CAP, SDP and HID (Classic)
  *   le.c        the same over Bluetooth LE
  *   profiles.c  each controller's reports
@@ -42,6 +43,7 @@
 #include "ps5_apps.h"
 #include "ps5_sysinfo.h"
 #include "ps5_vpad.h"
+#include "rtl_fw.h"
 #include "userwatch.h"
 #include "stickcurve.h"
 #include "util.h"
@@ -61,7 +63,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef STATE_DIR                                /* the tests use another */
 #define STATE_DIR    "/data/anypad"
+#endif
 #define LOG_PATH     STATE_DIR "/anypad.log"
 #define DB_PATH      STATE_DIR "/pads.db"
 #define LOCK_PATH    STATE_DIR "/anypad.lock"
@@ -71,9 +75,12 @@
 #define STOP_FLAG    STATE_DIR "/stop"
 #define NO_ICON_FLAG STATE_DIR "/no_icon"          /* do not put AnyPad in the media row */
 #define RM_ICON_FLAG STATE_DIR "/remove_icon"      /* take it out, once */
+#define FW_DIR       STATE_DIR "/firmware"         /* the adapter's firmware, copied here by the user */
 #define PAIR_SECONDS 60
 
 #define OPEN_TRIES      5       /* opening Bluetooth: 5 tries, 3 s apart */
+#define BT_TRY_WAIT     3000
+#define T_BT_STABLE     60000   /* up for this long: looked for again by itself when lost */
 #define RAISED_TRIES    2       /* ... the first two with raised credentials */
 
 /* Findable in the binary: strings AnyPad-PS5-*.elf | grep anypad-version */
@@ -92,22 +99,20 @@ static const char g_version_tag[] __attribute__((used)) = "anypad-version " ANYP
 static volatile sig_atomic_t g_stop;
 static volatile int g_web_stop;         /* the menu's stop button */
 static volatile int g_retry;            /* the menu's retry button */
-static volatile int g_ds_window;        /* the menu's "Connect DualSense" button */
-static long g_ds_until;                 /* the Bluetooth is the system's until then (0: no window) */
-#define T_DS_WINDOW 120000              /* long enough to switch a DualSense on and see it answer */
 static volatile int g_bt_state = WEB_BT_TRYING;
-static char g_bt_reason[200];
+static char g_bt_reason[WEB_REASON_MAX];
 
 static host_t *g_host;                  /* NULL until Bluetooth is up */
 static web_t *g_web;
 static int g_vpad_ok;                   /* virtual pads are possible */
 static int g_bt_attempt;                /* Bluetooth tries made in this round */
 static long g_bt_next;                  /* when the next one is due */
-static int g_bt_plain_creds;            /* the chip answered only without raised credentials */
+static int g_bt_plain_creds;            /* the raised credentials were given up in this round */
+static long g_bt_up_at;                 /* when it was opened */
 
-/* Stopping must never hang: while this process lives it holds reads on the
- * Bluetooth chip, and the console's DualSense cannot reconnect. If the
- * goodbye takes too long, leave at once; the kernel frees the transfers. */
+/* Stopping must never hang: while this process lives it holds the adapter and
+ * the page's port, and AnyPad cannot be started again. If the goodbye takes
+ * too long, leave at once; the kernel frees the transfers. */
 #define T_STOP_MAX_S 10
 static int g_keep_pairs = 1;            /* keep_pairs: paired pads are kept between runs */
 static void on_stop_timeout(int sig)
@@ -141,7 +146,7 @@ static void on_connect(void *ud, int slot, const pad_info *info)
         g_pad_id[slot].vid = info->vid;
         g_pad_id[slot].pid = info->pid;
         g_pad_id[slot].capture_until = 0;
-        g_pad_id[slot].curve = stickcurve_load("/data/anypad/settings.txt", info->addr);
+        g_pad_id[slot].curve = stickcurve_load(STATE_DIR "/settings.txt", info->addr);
         if (g_pad_id[slot].curve)
             log_line("slot %d: stick curve %d for this pad (settings)", slot, g_pad_id[slot].curve);
     }
@@ -241,7 +246,8 @@ static int g_closing;                   /* AnyPad itself drops the pads: nobody 
 static void on_disconnect(void *ud, int slot)
 {
     (void)ud;
-    if (g_logout_on_pad_off && !g_closing) vpad_owner_left(slot);
+    /* A pad that is calling again was not switched off: its user stays. */
+    if (g_logout_on_pad_off && !g_closing && !host_pad_returning(g_host)) vpad_owner_left(slot);
     vpad_remove(slot);
     notify(TR("AnyPad PS5: mando %d desconectado", "AnyPad PS5: controller %d disconnected"), slot + 1);
 }
@@ -261,68 +267,150 @@ static void bt_begin(void)
 {
     g_bt_attempt = 0;
     g_bt_next = 0;
+    g_bt_plain_creds = 0;
     g_bt_reason[0] = '\0';
     g_bt_state = WEB_BT_TRYING;
     if (g_vpad_ok) vpad_creds_raise();
 }
 
-/* One try. The controller may answer only to a process that does not carry
- * raised credentials (not known), so the first
- * tries are made as they are and the rest with the original ones. Which
- * worked is logged. Virtual pads raise them again when they need to. */
-static void bt_try(long now)
+/* How one try to open the Bluetooth ended. */
+enum { BT_READY, BT_NO_ADAPTER, BT_NOT_USABLE, BT_NO_FIRMWARE, BT_FIRMWARE_FAILED, BT_SILENT };
+
+/* The firmware load waits for the chip up to 10 s per command, and has no idle
+ * hook as the host does: the menu is served from the transport's pump. */
+static const hci_ops *g_fw_ops;
+static int fw_pump(void *ctx, int timeout_ms)
+{
+    web_poll(g_web);
+    return g_fw_ops->pump(ctx, timeout_ms);
+}
+
+static int fw_load(hci_t *hci, char *err, int errlen)
+{
+    hci_ops ops = *hci->ops;
+    hci_t h = { &ops, hci->ctx };
+
+    g_fw_ops = hci->ops;
+    ops.pump = fw_pump;
+    return rtl_fw_load(&h, FW_DIR, err, errlen);
+}
+
+/* Opens the adapter, loads its firmware if it needs one, and starts the host.
+ * Returns a BT_*; err says more after a failed firmware load. */
+static int bt_open(char *err, int errlen)
 {
     host_events ev = { on_connect, on_state, on_disconnect, NULL, on_idle };
     hci_t hci;
-    int attempt = ++g_bt_attempt;
 
-    if (attempt == RAISED_TRIES + 1 && g_vpad_ok) {
-        log_line("Bluetooth silent with raised credentials; trying with the original ones");
-        if (vpad_creds_restore()) g_bt_plain_creds = 1;
-    }
-    if (hci_usb_open(&hci)) {
-        g_host = host_open(hci, DB_PATH, &ev);
-        if (g_host) {
-            g_bt_state = WEB_BT_OK;
-            log_line("Bluetooth ready after %d tr%s%s", attempt, attempt == 1 ? "y" : "ies",
-                     g_bt_plain_creds ? ", answering only with the original credentials" : "");
-            if (hci.ops->missing_reads && hci.ops->missing_reads(hci.ctx) > 0)
-                notify(TR("AnyPad PS5: otro programa usa el Bluetooth (otro payload sigue en marcha?). Paralo desde su menu: AnyPad se recupera solo",
-                          "AnyPad PS5: another program is using Bluetooth (is another payload still running?). Stop it from its menu: AnyPad recovers by itself"));
-            if (host_paired_count(g_host))      /* opened again in this session (after rest mode) */
-                notify(TR("AnyPad PS5: Bluetooth listo (%d mandos de esta sesion)", "AnyPad PS5: Bluetooth ready (%d controllers of this session)"), host_paired_count(g_host));
-            else
-                notify(TR("AnyPad PS5: Bluetooth listo. Empareja los mandos desde el menu", "AnyPad PS5: Bluetooth ready. Pair the controllers from the menu"));
-            return;
+    err[0] = '\0';
+    if (!hci_usb_open(&hci)) return hci_usb_missing() ? BT_NO_ADAPTER : BT_NOT_USABLE;
+    if (hci_usb_needs_rtl_fw()) {
+        int there = access(FW_DIR "/" RTL_FW_FILE, F_OK) == 0;
+        if (!there || !fw_load(&hci, err, errlen)) {
+            hci.ops->close(hci.ctx);
+            return there ? BT_FIRMWARE_FAILED : BT_NO_FIRMWARE;
         }
-        hci.ops->close(hci.ctx);
     }
-    log_line("Bluetooth not ready (try %d of %d)", attempt, OPEN_TRIES);
-    if (attempt >= OPEN_TRIES) {
-        g_bt_state = WEB_BT_FAILED;
-        snprintf(g_bt_reason, sizeof g_bt_reason,
-                 "El chip Bluetooth no responde (%d intentos, con y sin credenciales elevadas). "
-                 "Detalle en el log, lineas 'diag'.%s", attempt,
-                 hci_usb_chip_vendor() == 0x1286
-                     ? " Este chip (Marvell/NXP) puede quedarse colgado tras un reinicio: apaga la consola del todo y vuelve a encenderla."
-                     : "");
-        log_line("Bluetooth unavailable: %s", g_bt_reason);
-        notify(TR("AnyPad PS5: el Bluetooth no responde.\nSigo activo: abre el menu para ver el motivo", "AnyPad PS5: Bluetooth does not answer.\nStill running: open the menu to see why"));
-        return;
-    }
-    g_bt_next = now + 3000;
+    g_host = host_open(hci, DB_PATH, &ev);
+    if (g_host) return BT_READY;
+    hci.ops->close(hci.ctx);
+    return BT_SILENT;
 }
 
-static void bt_lost(const char *why)
+/* No more tries until the menu's Retry: says why, on the page and the screen. */
+static void bt_failed(int cause, const char *err)
 {
-    log_line("Bluetooth lost: %s", why);
+    char *r = g_bt_reason;
+    size_t n = sizeof g_bt_reason;
+
+    g_bt_state = WEB_BT_FAILED;
+    switch (cause) {
+    case BT_NO_ADAPTER:
+        snprintf(r, n, "%s", TR("No se encuentra el adaptador Bluetooth USB (TP-Link UB500), o lo usa otro programa. Conectalo y pulsa Reintentar. El Bluetooth de la consola no se usa nunca.",
+                                "The USB Bluetooth adapter (TP-Link UB500) was not found, or another program uses it. Plug it in and press Retry. The console's own Bluetooth is never used."));
+        notify(TR("AnyPad PS5: no hay adaptador Bluetooth USB.\nConectalo y pulsa Reintentar en el menu", "AnyPad PS5: no USB Bluetooth adapter.\nPlug it in and press Retry in the menu"));
+        break;
+    case BT_NO_FIRMWARE:
+        snprintf(r, n, TR("Falta el firmware del adaptador: copia %s (y %s) en %s y pulsa Reintentar.",
+                          "The adapter's firmware is missing: copy %s (and %s) to %s and press Retry."), RTL_FW_FILE, RTL_CONFIG_FILE, FW_DIR);
+        notify(TR("AnyPad PS5: falta el firmware del adaptador Bluetooth.\nCopialo en %s y pulsa Reintentar en el menu", "AnyPad PS5: the Bluetooth adapter's firmware is missing.\nCopy it to %s and press Retry in the menu"), FW_DIR);
+        break;
+    case BT_FIRMWARE_FAILED:
+        snprintf(r, n, TR("No se pudo cargar el firmware del adaptador: %s. Desconectalo, conectalo de nuevo y pulsa Reintentar.",
+                          "The adapter's firmware could not be loaded: %s. Unplug it, plug it in again and press Retry."), err);
+        notify(TR("AnyPad PS5: el firmware del adaptador Bluetooth no se pudo cargar.\nAbre el menu para ver el motivo", "AnyPad PS5: the Bluetooth adapter's firmware could not be loaded.\nOpen the menu to see why"));
+        break;
+    default:
+        snprintf(r, n, "%s", cause == BT_NOT_USABLE
+                     ? TR("El adaptador Bluetooth esta conectado pero no se pudo abrir (ver el log, lineas 'usb'). Desconectalo, conectalo de nuevo y pulsa Reintentar.",
+                          "The Bluetooth adapter is plugged in but could not be opened (see the log, lines 'usb'). Unplug it, plug it in again and press Retry.")
+                     : TR("El adaptador Bluetooth no responde (ver el log, lineas 'diag'). Desconectalo, conectalo de nuevo y pulsa Reintentar.",
+                          "The Bluetooth adapter does not answer (see the log, lines 'diag'). Unplug it, plug it in again and press Retry."));
+        notify(TR("AnyPad PS5: el adaptador Bluetooth no responde.\nSigo activo: abre el menu para ver el motivo", "AnyPad PS5: the Bluetooth adapter does not answer.\nStill running: open the menu to see why"));
+    }
+    log_line("Bluetooth unavailable: %s", g_bt_reason);
+}
+
+/* One try. Which credentials the console wants for the adapter is not known,
+ * so the first tries are made with the raised ones and the rest with the
+ * original ones. Which worked is logged. Virtual pads raise them again when
+ * they need to. */
+static void bt_try(void)
+{
+    static const char *const what[] = {
+        [BT_NO_ADAPTER] = "no adapter found", [BT_NOT_USABLE] = "the adapter could not be opened",
+        [BT_NO_FIRMWARE] = "firmware file missing: " FW_DIR "/" RTL_FW_FILE,
+        [BT_FIRMWARE_FAILED] = "firmware not loaded: ", [BT_SILENT] = "the adapter does not answer",
+    };
+    char err[160];
+    int attempt = ++g_bt_attempt, cause;
+
+    if (attempt == RAISED_TRIES + 1 && g_vpad_ok) {
+        log_line("no Bluetooth with raised credentials; trying with the original ones");
+        if (vpad_creds_restore()) g_bt_plain_creds = 1;
+    }
+    cause = bt_open(err, sizeof err);
+    if (cause == BT_READY) {
+        g_bt_state = WEB_BT_OK;
+        g_bt_up_at = now_ms();
+        log_line("Bluetooth ready after %d tr%s%s", attempt, attempt == 1 ? "y" : "ies",
+                 g_bt_plain_creds ? ", only with the original credentials" : "");
+        if (host_paired_count(g_host))
+            notify(TR("AnyPad PS5: Bluetooth listo (%d mandos emparejados)", "AnyPad PS5: Bluetooth ready (%d paired controllers)"), host_paired_count(g_host));
+        else
+            notify(TR("AnyPad PS5: Bluetooth listo. Empareja los mandos desde el menu", "AnyPad PS5: Bluetooth ready. Pair the controllers from the menu"));
+        return;
+    }
+    log_line("Bluetooth not ready (try %d of %d): %s%s", attempt, OPEN_TRIES, what[cause], err);
+    /* A missing file does not appear by itself. An adapter may: the console
+     * takes a moment to find what was just plugged in. */
+    if (attempt >= OPEN_TRIES || cause == BT_NO_FIRMWARE) bt_failed(cause, err);
+    else g_bt_next = now_ms() + BT_TRY_WAIT;
+}
+
+/* The adapter was unplugged, or stopped answering. It is looked for again at
+ * once (plugged in again it has another node, and its firmware is gone), unless
+ * it had only just started: one that fails over and over waits for Retry. */
+static void bt_lost(void)
+{
+    int again = now_ms() - g_bt_up_at >= T_BT_STABLE;
+
+    log_line("Bluetooth lost: the adapter was unplugged or stopped answering");
     g_closing = 1;                      /* the users stay signed in */
     host_close(g_host);                 /* drops every pad and its virtual pad */
     g_closing = 0;
     g_host = NULL;
+    if (again) {
+        notify(TR("AnyPad PS5: se perdio el adaptador Bluetooth.\nBuscandolo de nuevo", "AnyPad PS5: the Bluetooth adapter was lost.\nLooking for it again"));
+        bt_begin();
+        g_bt_next = now_ms() + BT_TRY_WAIT;
+        return;
+    }
     g_bt_state = WEB_BT_FAILED;
-    snprintf(g_bt_reason, sizeof g_bt_reason, "Se perdio el Bluetooth (%s). Pulsa Reintentar.", why);
-    notify(TR("AnyPad PS5: se perdio el Bluetooth.\nPulsa Reintentar en el menu", "AnyPad PS5: Bluetooth was lost.\nPress Retry in the menu"));
+    snprintf(g_bt_reason, sizeof g_bt_reason, "%s",
+             TR("Se perdio el adaptador Bluetooth (desconectado o sin respuesta). Conectalo de nuevo y pulsa Reintentar.",
+                "The Bluetooth adapter was lost (unplugged or not answering). Plug it in again and press Retry."));
+    notify(TR("AnyPad PS5: se perdio el adaptador Bluetooth.\nConectalo de nuevo y pulsa Reintentar en el menu", "AnyPad PS5: the Bluetooth adapter was lost.\nPlug it in again and press Retry in the menu"));
 }
 
 /* ---- flags ---------------------------------------------------------------- */
@@ -352,18 +440,13 @@ int main(void)
     long last_power = 0, last_net = 0, last_user = 0;
     userwatch uw[HOST_MAX_PADS];
     long last_users_poll = 0;
-    int disconnect_on_logout = userwatch_setting_load("/data/anypad/settings.txt");
-    g_logout_on_pad_off = userwatch_flag("/data/anypad/settings.txt", "logout_on_pad_off", 1);
-    g_keep_pairs = userwatch_flag("/data/anypad/settings.txt", "keep_pairs", 1);
-    {   /* what setup() may write to the shared chip (all 1: as always) */
-        static const char *const knobs[] = { "hci_mask", "hci_ssp", "hci_scan", "hci_le" };
-        size_t k;
-        for (k = 0; k < sizeof knobs / sizeof knobs[0]; k++)
-            host_tune_set(NULL, knobs[k], userwatch_flag("/data/anypad/settings.txt", knobs[k], 1));
-    }
+    int disconnect_on_logout = userwatch_setting_load(STATE_DIR "/settings.txt");
+    g_logout_on_pad_off = userwatch_flag(STATE_DIR "/settings.txt", "logout_on_pad_off", 1);
+    g_keep_pairs = userwatch_flag(STATE_DIR "/settings.txt", "keep_pairs", 1);
 
     memset(uw, 0, sizeof uw);
     mkdir(STATE_DIR, 0755);
+    mkdir(FW_DIR, 0755);
     log_open(LOG_PATH);
     log_line("AnyPad PS5 %s (build %s)", ANYPAD_VERSION, ANYPAD_BUILD_ID);
     (void)g_version_tag;
@@ -401,7 +484,6 @@ int main(void)
     wc.host = &g_host;
     wc.stop = &g_web_stop;
     wc.retry = &g_retry;
-    wc.ds_window = &g_ds_window;
     wc.bt_state = &g_bt_state;
     wc.bt_reason = g_bt_reason;
     wc.log_path = LOG_PATH;
@@ -522,38 +604,10 @@ int main(void)
         }
 
         /* The Bluetooth: tries, loss, and the menu's retry button. */
-        if (g_bt_state == WEB_BT_TRYING && now >= g_bt_next) bt_try(now);
-        if (g_host && host_transport_lost(g_host)) bt_lost("sin respuesta del chip");
-        /* "Connect DualSense": AnyPad lets go of the Bluetooth chip entirely
-         * (every read, page scan and mask put back), so that a DualSense
-         * switched on meanwhile is the system's alone; it comes back by
-         * itself after the window, or at once with the retry button. Its
-         * pads are dropped without signing anybody out. */
-        if (g_ds_window) {
-            g_ds_window = 0;
-            if (g_host) {
-                log_line("DualSense window: Bluetooth left to the system for %d s", T_DS_WINDOW / 1000);
-                g_closing = 1;
-                host_close(g_host);
-                g_closing = 0;
-                g_host = NULL;
-                g_bt_state = WEB_BT_FAILED;
-                g_ds_until = now + T_DS_WINDOW;
-                snprintf(g_bt_reason, sizeof g_bt_reason,
-                         "Bluetooth del sistema durante %d s: enciende el DualSense ahora. AnyPad vuelve solo.", T_DS_WINDOW / 1000);
-                notify(TR("AnyPad PS5: enciende el DualSense ahora (%d s)", "AnyPad PS5: switch the DualSense on now (%d s)"), T_DS_WINDOW / 1000);
-            }
-        }
-        if (g_ds_until && now >= g_ds_until) {
-            g_ds_until = 0;
-            if (g_vpad_ok && g_bt_state == WEB_BT_FAILED && !g_host) {
-                log_line("DualSense window over: taking the Bluetooth back");
-                bt_begin();
-            }
-        }
+        if (g_bt_state == WEB_BT_TRYING && now >= g_bt_next) bt_try();
+        if (g_host && host_transport_lost(g_host)) bt_lost();
         if (g_retry) {
             g_retry = 0;
-            g_ds_until = 0;
             if (g_vpad_ok && g_bt_state == WEB_BT_FAILED) {
                 log_line("retrying Bluetooth at the user's request");
                 bt_begin();
@@ -571,6 +625,7 @@ int main(void)
     signal(SIGALRM, on_stop_timeout);
     alarm(T_STOP_MAX_S);
     web_stop(g_web);
+    g_web = NULL;                       /* host_close() still calls on_idle() */
     g_closing = 1;                      /* stopping AnyPad signs nobody out */
     host_close(g_host);                 /* our links; removes our virtual pads */
     g_host = NULL;

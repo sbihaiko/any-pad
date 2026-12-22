@@ -76,6 +76,49 @@ static void test_descriptor(void)
     CHECK(usb_find_hci_functions(cfg, 0, f) == 0);
 }
 
+/* The usual layout of a full-speed adapter, as the UB500 has it: events and ACL
+ * on interface 0, voice on interface 1 with six alternate settings. Built
+ * here from that layout, not read from a device. */
+static int adapter_descriptor(uint8_t *out)
+{
+    static const uint8_t head[] = {
+        9, 2, 0, 0, 2, 1, 0, 0xE0, 250,
+        9, 4, 0, 0, 3, 0xE0, 1, 1, 4,
+        7, 5, 0x81, 3, 16, 0, 1,
+        7, 5, 0x02, 2, 64, 0, 0,
+        7, 5, 0x82, 2, 64, 0, 0,
+    };
+    static const uint8_t sizes[6] = { 0, 9, 17, 25, 33, 49 };
+    int n = sizeof head, alt;
+
+    memcpy(out, head, sizeof head);
+    for (alt = 0; alt < 6; alt++) {
+        const uint8_t v[] = { 9, 4, 1, (uint8_t)alt, 2, 0xE0, 1, 1, 4,
+                              7, 5, 0x03, 1, sizes[alt], 0, 1, 7, 5, 0x83, 1, sizes[alt], 0, 1 };
+        memcpy(out + n, v, sizeof v);
+        n += (int)sizeof v;
+    }
+    out[2] = (uint8_t)n;
+    return n;
+}
+
+static void test_adapter(void)
+{
+    uint8_t cfg[512];
+    hci_function f[HCI_FUNCTIONS_MAX];
+    int len = adapter_descriptor(cfg);
+
+    printf("endpoints of an adapter: interface 0, the voice interface is not taken\n");
+    CHECK(len == 177);
+    CHECK(usb_find_hci_functions(cfg, len, f) == 1);
+    CHECK(f[0].iface == 0);
+    CHECK(f[0].ep_events == 0x81 && f[0].mps_events == 16);
+    CHECK(f[0].ep_acl_in == 0x82 && f[0].mps_acl_in == 64);
+    CHECK(f[0].ep_acl_out == 0x02 && f[0].mps_acl_out == 64);
+    CHECK(f[0].n_other == 0);
+    CHECK(usb_spare_acl_out(&f[0]) == 0);
+}
+
 typedef struct { uint8_t ev[8][300]; int len[8]; int n; } sink;
 
 static void emit(void *ctx, const uint8_t *e, int len)
@@ -146,9 +189,83 @@ static void test_evstream(void)
     CHECK(es.len < (int)sizeof es.buf);
 }
 
+typedef struct { int n, len[8]; uint8_t first[8], last[8]; } acl_sink;
+
+static void acl_emit(void *ctx, const uint8_t *p, int len)
+{
+    acl_sink *s = ctx;
+    if (s->n < 8) {
+        s->len[s->n] = len;
+        s->first[s->n] = p[4];
+        s->last[s->n++] = p[len - 1];
+    }
+}
+
+static int acl_packet(uint8_t *out, int payload, uint8_t first, uint8_t last)
+{
+    memset(out, 0, (size_t)(4 + payload));
+    out[0] = 0x01;
+    out[1] = 0x20;
+    out[2] = (uint8_t)payload;
+    out[3] = (uint8_t)(payload >> 8);
+    out[4] = first;
+    out[3 + payload] = last;
+    return 4 + payload;
+}
+
+static void test_aclstream(void)
+{
+    static aclstream as;
+    acl_sink s;
+    uint8_t b[2048];
+    int n, i;
+
+    printf("ACL packets from bulk reads\n");
+    memset(&s, 0, sizeof s);
+    n = acl_packet(b, 60, 1, 2);                    /* 64 bytes: no short packet ends it ... */
+    n += acl_packet(b + n, 20, 3, 4);               /* ... so the next one is in the same read */
+    aclstream_feed(&as, b, n, 1, acl_emit, &s);
+    CHECK(s.n == 2 && s.len[0] == 64 && s.len[1] == 24);
+    CHECK(s.first[1] == 3 && s.last[1] == 4);
+
+    memset(&s, 0, sizeof s);
+    n = acl_packet(b, 1021, 5, 6);                  /* 1025 bytes: longer than one read */
+    aclstream_feed(&as, b, 1024, 0, acl_emit, &s);
+    CHECK(s.n == 0);
+    aclstream_feed(&as, b + 1024, n - 1024, 1, acl_emit, &s);
+    CHECK(s.n == 1 && s.len[0] == 1025 && s.first[0] == 5 && s.last[0] == 6);
+
+    memset(&s, 0, sizeof s);                        /* every split, the header included */
+    n = acl_packet(b, 12, 7, 8);
+    for (i = 1; i < n; i++) {
+        s.n = 0;
+        aclstream_feed(&as, b, i, 0, acl_emit, &s);
+        CHECK(s.n == 0);
+        aclstream_feed(&as, b + i, n - i, 1, acl_emit, &s);
+        CHECK(s.n == 1 && s.len[0] == 16 && s.first[0] == 7 && s.last[0] == 8);
+    }
+    CHECK(as.dropped == 0);
+
+    s.n = 0;                                        /* cut short: dropped, the next one is fine */
+    aclstream_feed(&as, b, 10, 1, acl_emit, &s);
+    CHECK(s.n == 0 && as.dropped == 1 && as.len == 0);
+    aclstream_feed(&as, b, n, 1, acl_emit, &s);
+    CHECK(s.n == 1 && s.len[0] == 16);
+
+    s.n = 0;                                        /* an empty packet, then noise */
+    memset(b, 0, 4);
+    aclstream_feed(&as, b, 4, 1, acl_emit, &s);
+    CHECK(as.len == 0);
+    memset(b, 0xFF, sizeof b);
+    for (i = 0; i < 100; i++) aclstream_feed(&as, b, 1024, 0, acl_emit, &s);
+    CHECK(as.len <= ACLSTREAM_MAX);
+}
+
 int main(void)
 {
     test_descriptor();
+    test_adapter();
+    test_aclstream();
     test_evstream();
     printf(g_fail ? "%d check(s) failed\n" : "all usb checks passed\n", g_fail);
     return g_fail != 0;

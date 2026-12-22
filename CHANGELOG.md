@@ -5,6 +5,40 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.21-beta (21 December 2026 / 21 diciembre 2026)
+
+**Not tested on a console yet**: tested only on a computer, against simulators.
+
+AnyPad now runs on a dedicated USB Bluetooth adapter, the TP-Link UB500 (2357:0604, Realtek RTL8761BU). The console's own chip is never opened, read or written, so the system's DualSense and DS4 should no longer be affected. There is no fallback to it.
+
+- The adapter is found by its USB id each time, so its `/dev/ugen` node may change.
+- Its firmware is loaded from `/data/anypad/firmware/` (`rtl8761bu_fw.bin`, and `rtl8761bu_config.bin` if present). The files are not included: see the README.
+- No adapter, no firmware file, a failed load: each has its own message in the notification, on the page and in the log. Retry on the page tries again.
+- Adapter unplugged: noticed at once. If it had worked for a minute, AnyPad looks for it again for about 15 s; otherwise it waits for Retry.
+- With a controller of its own, AnyPad resets it, answers every incoming call and never pauses for the system. An unknown controller is turned down unless you are pairing.
+- Pairings belong to one adapter: pads paired with the console's chip must be paired once more. A stored key that no longer works is forgotten; a lost radio link never counts against it.
+- The adapter reports a hardware error: AnyPad drops its pads and starts the adapter again, as when it is unplugged.
+- A pad that calls again over a link that had died unheard no longer signs its user out.
+- Removed: the "Connect DualSense" button and `POST /api/dualsense` (nothing to release), the `hci_*` keys in `settings.txt`, and the page's advice not to switch off the DualSense and that pairings last only while AnyPad runs.
+- Fix: stopping AnyPad used the page's memory after freeing it.
+- Tests: `make -j6 test` runs them at the same time; `test_web` takes 3 s instead of 117 s. New: `test_bt_pick`, `test_rtl_fw`, `test_main`.
+
+**Sin probar todavía en una consola**: probada solo en un ordenador, con simuladores.
+
+AnyPad funciona ahora con un adaptador Bluetooth USB dedicado, el TP-Link UB500 (2357:0604, Realtek RTL8761BU). El chip de la propia consola nunca se abre, se lee ni se escribe, así que el DualSense y el DS4 del sistema ya no deberían verse afectados. No hay vuelta atrás a ese chip.
+
+- El adaptador se busca cada vez por su id USB, así que su nodo `/dev/ugen` puede cambiar.
+- Su firmware se carga desde `/data/anypad/firmware/` (`rtl8761bu_fw.bin`, y `rtl8761bu_config.bin` si está). Los archivos no se incluyen: ver el README.
+- Sin adaptador, sin archivo de firmware o con una carga fallida: cada caso tiene su mensaje en la notificación, en la página y en el registro. Reintentar, en la página, lo prueba de nuevo.
+- Adaptador desconectado: se detecta enseguida. Si llevaba un minuto funcionando, AnyPad lo busca de nuevo unos 15 s; si no, espera a Reintentar.
+- Con un controlador propio, AnyPad lo reinicia, contesta a todas las llamadas y nunca hace pausas para el sistema. Un mando desconocido se rechaza salvo que estés emparejando.
+- Los emparejados pertenecen a un adaptador: los mandos emparejados con el chip de la consola se emparejan una vez más. Una clave guardada que ya no funciona se olvida; perder la señal de radio nunca cuenta en su contra.
+- El adaptador avisa de un error de hardware: AnyPad suelta sus mandos y vuelve a iniciar el adaptador, como al desconectarlo.
+- Un mando que vuelve a llamar sobre un enlace que se cortó sin aviso ya no cierra la sesión de su usuario.
+- Se quitan el botón "Conectar DualSense" y `POST /api/dualsense` (no hay nada que soltar), las claves `hci_*` de `settings.txt`, y los avisos de la página de no apagar el DualSense y de que los emparejados solo duran mientras AnyPad está en marcha.
+- Corrección: al parar, AnyPad usaba la memoria de la página después de liberarla.
+- Pruebas: `make -j6 test` las ejecuta a la vez; `test_web` tarda 3 s en lugar de 117 s. Nuevas: `test_bt_pick`, `test_rtl_fw`, `test_main`.
+
 ## 0.9.20-beta (19 December 2026 / 19 diciembre 2026)
 
 Diagnostics for the system's own pads (DualSense, DS4) that stop connecting once AnyPad has run, until a console restart. `settings.txt` keys `hci_mask`, `hci_ssp`, `hci_scan`, `hci_le` (1 by default, as always; 0 skips that write to the shared chip in setup), to find which write is to blame. The log counts the system's traffic that AnyPad reads and drops (ACL packets, completed-packet credits, connection and disconnection events, handles). The pause for the system no longer starts during setup or while closing: it cancelled AnyPad's own reads (the "57 reads ended with USB status 5").

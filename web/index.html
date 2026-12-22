@@ -226,10 +226,6 @@ pre { margin: 12px 0 0; max-height: 360px; overflow: auto; font-size: 12px; colo
         <span id="exithint" class="hint" data-t="exithint"></span>
       </div>
       <div class="row" style="margin-top:14px">
-        <button id="dualsense" data-t="ds"></button>
-        <span class="hint" data-t="dshint"></span>
-      </div>
-      <div class="row" style="margin-top:14px">
         <button id="stop" class="danger" data-t="stop"></button>
         <span class="hint" data-t="stophint"></span>
       </div>
@@ -266,13 +262,11 @@ const PAD_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stro
 /* Texts in the console's language (it comes with /api/state); English for any language not here. */
 const TEXT = {
   es: {
-    ds: "Conectar DualSense", dshint: "Deja el Bluetooth al sistema durante 2 minutos: enciende el DualSense entonces. Los mandos de AnyPad se desconectan y vuelven solos.",
     connecting: "conectando…", btna: "Bluetooth no disponible", retry: "Reintentar Bluetooth",
     retryhint: "El resto del menú y el log siguen funcionando.", pairh: "Emparejar",
     pairintro: "Pulsa <b>Emparejar</b> y pon el mando en modo emparejamiento (DualShock 4: Share + PS). Cuando la consola " +
       "pregunte quién usa el mando, elige <b>Juego rápido / Invitado</b>. Si el mando no tiene botón PS, usa <b>Pulsar PS</b> " +
-      "o <b>Configurar PS</b> en «Mandos emparejados». Los mandos solo quedan emparejados mientras AnyPad está en marcha. " +
-      "No apagues el DualSense mientras AnyPad está en marcha.",
+      "o <b>Configurar PS</b> en «Mandos emparejados».",
     pairbtn: "Emparejar un mando (60 s)", connected: "Mandos conectados", paired: "Mandos emparejados",
     showlog: "Ver log", hidelog: "Ocultar log", exit: "Salir", exithint: "Cierra esta página; AnyPad PS5 sigue funcionando.",
     exitfail: "Si no se ha cerrado, pulsa el botón PS del mando para volver al menú de la consola.",
@@ -294,13 +288,11 @@ const TEXT = {
     pickcount: "Elige primero cuántos botones.", save: "Guardar", remove: "Quitar", cancel: "Cancelar"
   },
   en: {
-    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "connecting…", btna: "Bluetooth not available", retry: "Retry Bluetooth",
     retryhint: "The rest of the menu and the log keep working.", pairh: "Pair",
     pairintro: "Press <b>Pair</b> and put the controller in pairing mode (DualShock 4: Share + PS). When the console asks " +
       "who uses the controller, choose <b>Quick play / Guest</b>. If the controller has no PS button, use <b>Press PS</b> " +
-      "or <b>Configure PS</b> in “Paired controllers”. Controllers stay paired only while AnyPad is running. " +
-      "Do not switch off the DualSense while AnyPad is running.",
+      "or <b>Configure PS</b> in “Paired controllers”.",
     pairbtn: "Pair a controller (60 s)", connected: "Connected controllers", paired: "Paired controllers",
     showlog: "Show log", hidelog: "Hide log", exit: "Exit", exithint: "Closes this page; AnyPad PS5 keeps running.",
     exitfail: "If it did not close, press the PS button on the controller to go back to the console menu.",
@@ -322,13 +314,11 @@ const TEXT = {
     pickcount: "First choose how many buttons.", save: "Save", remove: "Remove", cancel: "Cancel"
   },
   fr: {
-    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "connexion…", btna: "Bluetooth indisponible", retry: "Réessayer le Bluetooth",
     retryhint: "Le reste du menu et le journal continuent de fonctionner.", pairh: "Associer",
     pairintro: "Appuyez sur <b>Associer</b> et mettez la manette en mode association (DualShock 4 : Share + PS). Quand la console " +
       "demande qui utilise la manette, choisissez <b>Partie rapide / Invité</b>. Si la manette n'a pas de touche PS, utilisez " +
-      "<b>Appuyer sur PS</b> ou <b>Configurer PS</b> dans « Manettes associées ». Les manettes ne restent associées que tant " +
-      "qu'AnyPad fonctionne. N'éteignez pas la DualSense pendant qu'AnyPad fonctionne.",
+      "<b>Appuyer sur PS</b> ou <b>Configurer PS</b> dans « Manettes associées ».",
     pairbtn: "Associer une manette (60 s)", connected: "Manettes connectées", paired: "Manettes associées",
     showlog: "Voir le journal", hidelog: "Masquer le journal", exit: "Quitter", exithint: "Ferme cette page ; AnyPad PS5 continue de fonctionner.",
     exitfail: "Si la page ne s'est pas fermée, appuyez sur la touche PS de la manette pour revenir au menu de la console.",
@@ -350,13 +340,11 @@ const TEXT = {
     pickcount: "Choisissez d'abord le nombre de touches.", save: "Enregistrer", remove: "Supprimer", cancel: "Annuler"
   },
   it: {
-    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "connessione…", btna: "Bluetooth non disponibile", retry: "Riprova il Bluetooth",
     retryhint: "Il resto del menu e il log continuano a funzionare.", pairh: "Associa",
     pairintro: "Premi <b>Associa</b> e metti il controller in modalità di associazione (DualShock 4: Share + PS). Quando la console " +
       "chiede chi usa il controller, scegli <b>Gioco rapido / Ospite</b>. Se il controller non ha il tasto PS, usa <b>Premi PS</b> " +
-      "o <b>Configura PS</b> in «Controller associati». I controller restano associati solo mentre AnyPad è in funzione. " +
-      "Non spegnere il DualSense mentre AnyPad è in funzione.",
+      "o <b>Configura PS</b> in «Controller associati».",
     pairbtn: "Associa un controller (60 s)", connected: "Controller connessi", paired: "Controller associati",
     showlog: "Mostra log", hidelog: "Nascondi log", exit: "Esci", exithint: "Chiude questa pagina; AnyPad PS5 resta in funzione.",
     exitfail: "Se non si è chiusa, premi il tasto PS del controller per tornare al menu della console.",
@@ -378,13 +366,11 @@ const TEXT = {
     pickcount: "Scegli prima quanti tasti.", save: "Salva", remove: "Rimuovi", cancel: "Annulla"
   },
   pt: {
-    ds: "Ligar DualSense", dshint: "Deixa o Bluetooth ao sistema durante 2 minutos: ligue o DualSense nesse tempo. Os comandos do AnyPad desligam-se e voltam sozinhos.",
     connecting: "a ligar…", btna: "Bluetooth indisponível", retry: "Tentar o Bluetooth de novo",
     retryhint: "O resto do menu e o registo continuam a funcionar.", pairh: "Emparelhar",
     pairintro: "Prima <b>Emparelhar</b> e coloque o comando em modo de emparelhamento (DualShock 4: Share + PS). Quando a consola " +
       "perguntar quem usa o comando, escolha <b>Jogo rápido / Convidado</b>. Se o comando não tiver botão PS, use <b>Premir PS</b> " +
-      "ou <b>Configurar PS</b> em «Comandos emparelhados». Os comandos só ficam emparelhados enquanto o AnyPad estiver a funcionar. " +
-      "Não desligue o DualSense enquanto o AnyPad estiver a funcionar.",
+      "ou <b>Configurar PS</b> em «Comandos emparelhados».",
     pairbtn: "Emparelhar um comando (60 s)", connected: "Comandos ligados", paired: "Comandos emparelhados",
     showlog: "Ver registo", hidelog: "Ocultar registo", exit: "Sair", exithint: "Fecha esta página; o AnyPad PS5 continua a funcionar.",
     exitfail: "Se não fechou, prima o botão PS do comando para voltar ao menu da consola.",
@@ -406,13 +392,11 @@ const TEXT = {
     pickcount: "Escolha primeiro quantos botões.", save: "Guardar", remove: "Remover", cancel: "Cancelar"
   },
   de: {
-    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "verbinde…", btna: "Bluetooth nicht verfügbar", retry: "Bluetooth erneut versuchen",
     retryhint: "Der Rest des Menüs und das Protokoll funktionieren weiter.", pairh: "Koppeln",
     pairintro: "Drücke <b>Koppeln</b> und versetze den Controller in den Kopplungsmodus (DualShock 4: Share + PS). Wenn die Konsole " +
       "fragt, wer den Controller benutzt, wähle <b>Schnelles Spiel / Gast</b>. Hat der Controller keine PS-Taste, nutze " +
-      "<b>PS drücken</b> oder <b>PS einrichten</b> unter „Gekoppelte Controller“. Controller bleiben nur gekoppelt, solange AnyPad läuft. " +
-      "Schalte den DualSense nicht aus, solange AnyPad läuft.",
+      "<b>PS drücken</b> oder <b>PS einrichten</b> unter „Gekoppelte Controller“.",
     pairbtn: "Controller koppeln (60 s)", connected: "Verbundene Controller", paired: "Gekoppelte Controller",
     showlog: "Protokoll zeigen", hidelog: "Protokoll ausblenden", exit: "Beenden", exithint: "Schließt diese Seite; AnyPad PS5 läuft weiter.",
     exitfail: "Falls sie sich nicht geschlossen hat, drücke die PS-Taste am Controller, um zum Konsolenmenü zurückzukehren.",
@@ -434,13 +418,11 @@ const TEXT = {
     pickcount: "Wähle zuerst, wie viele Tasten.", save: "Speichern", remove: "Entfernen", cancel: "Abbrechen"
   },
   ru: {
-    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "подключение…", btna: "Bluetooth недоступен", retry: "Повторить Bluetooth",
     retryhint: "Остальное меню и журнал продолжают работать.", pairh: "Сопряжение",
     pairintro: "Нажмите <b>Сопряжение</b> и переведите контроллер в режим сопряжения (DualShock 4: Share + PS). Когда консоль " +
       "спросит, кто использует контроллер, выберите <b>Быстрая игра / Гость</b>. Если у контроллера нет кнопки PS, используйте " +
-      "<b>Нажать PS</b> или <b>Настроить PS</b> в разделе «Сопряжённые контроллеры». Контроллеры остаются сопряжёнными, только пока работает AnyPad. " +
-      "Не выключайте DualSense, пока работает AnyPad.",
+      "<b>Нажать PS</b> или <b>Настроить PS</b> в разделе «Сопряжённые контроллеры».",
     pairbtn: "Сопрячь контроллер (60 с)", connected: "Подключённые контроллеры", paired: "Сопряжённые контроллеры",
     showlog: "Показать журнал", hidelog: "Скрыть журнал", exit: "Выйти", exithint: "Закрывает эту страницу; AnyPad PS5 продолжает работать.",
     exitfail: "Если страница не закрылась, нажмите кнопку PS на контроллере, чтобы вернуться в меню консоли.",
@@ -462,12 +444,10 @@ const TEXT = {
     pickcount: "Сначала выберите количество кнопок.", save: "Сохранить", remove: "Удалить", cancel: "Отмена"
   },
   zh: {
-    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "正在连接…", btna: "蓝牙不可用", retry: "重试蓝牙",
     retryhint: "菜单的其余部分和日志仍可使用。", pairh: "配对",
     pairintro: "按 <b>配对</b>，并让手柄进入配对模式（DualShock 4：Share + PS）。当主机询问谁使用该手柄时，选择 " +
-      "<b>快速游戏 / 访客</b>。如果手柄没有 PS 键，请在“已配对的手柄”中使用 <b>按下 PS</b> 或 <b>设置 PS</b>。" +
-      "手柄只在 AnyPad 运行期间保持配对。AnyPad 运行时请不要关闭 DualSense。",
+      "<b>快速游戏 / 访客</b>。如果手柄没有 PS 键，请在“已配对的手柄”中使用 <b>按下 PS</b> 或 <b>设置 PS</b>。",
     pairbtn: "配对手柄（60 秒）", connected: "已连接的手柄", paired: "已配对的手柄",
     showlog: "查看日志", hidelog: "隐藏日志", exit: "退出", exithint: "关闭此页面；AnyPad PS5 会继续运行。",
     exitfail: "如果页面没有关闭，请按手柄上的 PS 键返回主机菜单。",
@@ -492,8 +472,7 @@ const TEXT = {
     connecting: "正在連線…", btna: "藍牙無法使用", retry: "重試藍牙",
     retryhint: "選單的其他部分和記錄仍可使用。", pairh: "配對",
     pairintro: "按 <b>配對</b>，並讓控制器進入配對模式（DualShock 4：Share + PS）。當主機詢問誰使用此控制器時，選擇 " +
-      "<b>快速遊戲 / 訪客</b>。如果控制器沒有 PS 鍵，請在「已配對的控制器」中使用 <b>按下 PS</b> 或 <b>設定 PS</b>。" +
-      "控制器只在 AnyPad 執行期間保持配對。AnyPad 執行時請不要關閉 DualSense。",
+      "<b>快速遊戲 / 訪客</b>。如果控制器沒有 PS 鍵，請在「已配對的控制器」中使用 <b>按下 PS</b> 或 <b>設定 PS</b>。",
     pairbtn: "配對控制器（60 秒）", connected: "已連線的控制器", paired: "已配對的控制器",
     showlog: "檢視記錄", hidelog: "隱藏記錄", exit: "離開", exithint: "關閉此頁面；AnyPad PS5 會繼續執行。",
     exitfail: "如果頁面沒有關閉，請按控制器上的 PS 鍵返回主機選單。",
@@ -515,13 +494,11 @@ const TEXT = {
     pickcount: "請先選擇按鍵數量。", save: "儲存", remove: "移除", cancel: "取消"
   },
   ja: {
-    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "接続中…", btna: "Bluetooth を使用できません", retry: "Bluetooth を再試行",
     retryhint: "メニューのほかの部分とログは引き続き使えます。", pairh: "ペアリング",
     pairintro: "<b>ペアリング</b> を押して、コントローラーをペアリングモードにしてください（DualShock 4：Share + PS）。" +
       "誰がコントローラーを使うか聞かれたら、<b>クイックプレイ / ゲスト</b> を選びます。PS ボタンのないコントローラーは、" +
-      "「ペアリング済みのコントローラー」の <b>PS を押す</b> または <b>PS を設定</b> を使ってください。" +
-      "コントローラーのペアリングは AnyPad の実行中だけ保たれます。AnyPad の実行中は DualSense の電源を切らないでください。",
+      "「ペアリング済みのコントローラー」の <b>PS を押す</b> または <b>PS を設定</b> を使ってください。",
     pairbtn: "コントローラーをペアリング（60 秒）", connected: "接続中のコントローラー", paired: "ペアリング済みのコントローラー",
     showlog: "ログを表示", hidelog: "ログを隠す", exit: "終了", exithint: "このページを閉じます。AnyPad PS5 は動作し続けます。",
     exitfail: "閉じない場合は、コントローラーの PS ボタンを押して本体のメニューに戻ってください。",
@@ -543,13 +520,11 @@ const TEXT = {
     pickcount: "まずボタンの数を選んでください。", save: "保存", remove: "削除", cancel: "キャンセル"
   },
   ko: {
-    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "연결 중…", btna: "블루투스를 사용할 수 없음", retry: "블루투스 다시 시도",
     retryhint: "메뉴의 나머지 부분과 로그는 계속 작동합니다.", pairh: "페어링",
     pairintro: "<b>페어링</b>을 누르고 컨트롤러를 페어링 모드로 전환하세요(DualShock 4: Share + PS). 본체가 컨트롤러를 " +
       "사용할 사람을 물으면 <b>빠른 플레이 / 게스트</b>를 선택하세요. PS 버튼이 없는 컨트롤러는 “페어링된 컨트롤러”의 " +
-      "<b>PS 누르기</b> 또는 <b>PS 설정</b>을 사용하세요. 컨트롤러는 AnyPad가 실행되는 동안에만 페어링이 유지됩니다. " +
-      "AnyPad가 실행되는 동안에는 DualSense를 끄지 마세요.",
+      "<b>PS 누르기</b> 또는 <b>PS 설정</b>을 사용하세요.",
     pairbtn: "컨트롤러 페어링(60초)", connected: "연결된 컨트롤러", paired: "페어링된 컨트롤러",
     showlog: "로그 보기", hidelog: "로그 숨기기", exit: "나가기", exithint: "이 페이지를 닫습니다. AnyPad PS5는 계속 실행됩니다.",
     exitfail: "닫히지 않았다면 컨트롤러의 PS 버튼을 눌러 본체 메뉴로 돌아가세요.",
@@ -571,13 +546,11 @@ const TEXT = {
     pickcount: "먼저 버튼 개수를 선택하세요.", save: "저장", remove: "삭제", cancel: "취소"
   },
   ar: {
-    ds: "Connect DualSense", dshint: "Leaves Bluetooth to the system for 2 minutes: switch the DualSense on then. AnyPad controllers disconnect and come back by themselves.",
     connecting: "جارٍ الاتصال…", btna: "البلوتوث غير متاح", retry: "إعادة محاولة البلوتوث",
     retryhint: "باقي القائمة والسجل يواصلان العمل.", pairh: "الإقران",
     pairintro: "اضغط <b>الإقران</b> وضع وحدة التحكم في وضع الإقران (DualShock 4: Share + PS). عندما يسأل الجهاز عمّن يستخدم " +
       "وحدة التحكم، اختر <b>اللعب السريع / ضيف</b>. إذا لم يكن في وحدة التحكم زر PS، فاستخدم <b>اضغط PS</b> أو " +
-      "<b>إعداد PS</b> في «وحدات التحكم المقترنة». تبقى وحدات التحكم مقترنة فقط أثناء تشغيل AnyPad. " +
-      "لا تُطفئ DualSense أثناء تشغيل AnyPad.",
+      "<b>إعداد PS</b> في «وحدات التحكم المقترنة».",
     pairbtn: "إقران وحدة تحكم (60 ث)", connected: "وحدات التحكم المتصلة", paired: "وحدات التحكم المقترنة",
     showlog: "عرض السجل", hidelog: "إخفاء السجل", exit: "خروج", exithint: "يغلق هذه الصفحة؛ ويستمر AnyPad PS5 في العمل.",
     exitfail: "إذا لم تُغلق، فاضغط زر PS في وحدة التحكم للعودة إلى قائمة الجهاز.",
@@ -622,7 +595,7 @@ const MORE = {
       ["Joy-Con (de uno en uno)", "Mantén pulsado el botón de sincronización del rail hasta que las luces corran. Se usa de lado; el izquierdo no tiene botón PS: usa Configurar PS.", "b"],
       ["Wii U Pro y Wiimote", "Pulsa el botón Sync (rojo, detrás o bajo la tapa de las pilas). El Wiimote se usa de lado.", "b"],
       ["Stadia", "Necesita el firmware Bluetooth que publicó Google. Mantén Y + botón Stadia hasta que parpadee.", "b"],
-      ["DualSense", "Es el mando de la consola: AnyPad no lo empareja. No lo apagues mientras AnyPad está en marcha.", "x"]]
+      ["DualSense", "Es el mando de la consola: AnyPad no lo empareja.", "x"]]
   },
   en: {
     navhome: "Home", navpads: "Controllers", navguide: "Guide", navsys: "System",
@@ -645,7 +618,7 @@ const MORE = {
       ["Joy-Con (one at a time)", "Hold the sync button on the rail until the lights run. It is held sideways; the left one has no PS button: use Configure PS.", "b"],
       ["Wii U Pro and Wii Remote", "Press the Sync button (red, on the back or under the battery cover). The Wii Remote is held sideways.", "b"],
       ["Stadia", "It needs the Bluetooth firmware Google released. Hold Y + the Stadia button until it blinks.", "b"],
-      ["DualSense", "It is the console's own controller: AnyPad does not pair it. Do not switch it off while AnyPad is running.", "x"]]
+      ["DualSense", "It is the console's own controller: AnyPad does not pair it.", "x"]]
   },
   fr: {
     navhome: "Accueil", navpads: "Manettes", navguide: "Guide", navsys: "Système",
@@ -668,7 +641,7 @@ const MORE = {
       ["Joy-Con (un par un)", "Maintenez le bouton de synchronisation du rail jusqu'à ce que les voyants défilent. Il se tient à l'horizontale ; le gauche n'a pas de touche PS : utilisez Configurer PS.", "b"],
       ["Wii U Pro et Wiimote", "Appuyez sur le bouton Sync (rouge, au dos ou sous le couvercle des piles). La Wiimote se tient à l'horizontale.", "b"],
       ["Stadia", "Elle nécessite le firmware Bluetooth publié par Google. Maintenez Y + le bouton Stadia jusqu'à ce qu'elle clignote.", "b"],
-      ["DualSense", "C'est la manette de la console : AnyPad ne l'associe pas. Ne l'éteignez pas pendant qu'AnyPad fonctionne.", "x"]]
+      ["DualSense", "C'est la manette de la console : AnyPad ne l'associe pas.", "x"]]
   },
   it: {
     navhome: "Home", navpads: "Controller", navguide: "Guida", navsys: "Sistema",
@@ -691,7 +664,7 @@ const MORE = {
       ["Joy-Con (uno alla volta)", "Tieni premuto il tasto di sincronizzazione sul binario finché le luci scorrono. Si usa in orizzontale; il sinistro non ha tasto PS: usa Configura PS.", "b"],
       ["Wii U Pro e Wiimote", "Premi il tasto Sync (rosso, sul retro o sotto il coperchio delle pile). Il Wiimote si usa in orizzontale.", "b"],
       ["Stadia", "Serve il firmware Bluetooth pubblicato da Google. Tieni premuti Y + il tasto Stadia finché lampeggia.", "b"],
-      ["DualSense", "È il controller della console: AnyPad non lo associa. Non spegnerlo mentre AnyPad è in funzione.", "x"]]
+      ["DualSense", "È il controller della console: AnyPad non lo associa.", "x"]]
   },
   pt: {
     navhome: "Início", navpads: "Comandos", navguide: "Guia", navsys: "Sistema",
@@ -714,7 +687,7 @@ const MORE = {
       ["Joy-Con (um de cada vez)", "Mantenha o botão de sincronização do trilho até as luzes correrem. Usa-se na horizontal; o esquerdo não tem botão PS: use Configurar PS.", "b"],
       ["Wii U Pro e Wiimote", "Prima o botão Sync (vermelho, atrás ou debaixo da tampa das pilhas). O Wiimote usa-se na horizontal.", "b"],
       ["Stadia", "Precisa do firmware Bluetooth publicado pela Google. Mantenha Y + o botão Stadia até piscar.", "b"],
-      ["DualSense", "É o comando da consola: o AnyPad não o emparelha. Não o desligue enquanto o AnyPad estiver a funcionar.", "x"]]
+      ["DualSense", "É o comando da consola: o AnyPad não o emparelha.", "x"]]
   },
   de: {
     navhome: "Start", navpads: "Controller", navguide: "Anleitung", navsys: "System",
@@ -737,7 +710,7 @@ const MORE = {
       ["Joy-Con (einzeln)", "Die Sync-Taste an der Schiene halten, bis die Lichter laufen. Er wird quer gehalten; der linke hat keine PS-Taste: PS einrichten verwenden.", "b"],
       ["Wii U Pro und Wiimote", "Die Sync-Taste drücken (rot, hinten oder unter dem Batteriedeckel). Die Wiimote wird quer gehalten.", "b"],
       ["Stadia", "Benötigt die von Google veröffentlichte Bluetooth-Firmware. Y + Stadia-Taste halten, bis es blinkt.", "b"],
-      ["DualSense", "Das ist der Controller der Konsole: AnyPad koppelt ihn nicht. Nicht ausschalten, solange AnyPad läuft.", "x"]]
+      ["DualSense", "Das ist der Controller der Konsole: AnyPad koppelt ihn nicht.", "x"]]
   },
   ru: {
     navhome: "Главная", navpads: "Контроллеры", navguide: "Справка", navsys: "Система",
@@ -760,7 +733,7 @@ const MORE = {
       ["Joy-Con (по одному)", "Удерживайте кнопку синхронизации на рейке, пока индикаторы не побегут. Держится горизонтально; у левого нет кнопки PS: «Настроить PS».", "b"],
       ["Wii U Pro и Wiimote", "Нажмите кнопку Sync (красная, сзади или под крышкой батарей). Wiimote держится горизонтально.", "b"],
       ["Stadia", "Нужна прошивка Bluetooth, выпущенная Google. Удерживайте Y + кнопку Stadia, пока не замигает.", "b"],
-      ["DualSense", "Это контроллер самой консоли: AnyPad его не сопрягает. Не выключайте его, пока работает AnyPad.", "x"]]
+      ["DualSense", "Это контроллер самой консоли: AnyPad его не сопрягает.", "x"]]
   },
   zh: {
     navhome: "首页", navpads: "手柄", navguide: "指南", navsys: "系统",
@@ -782,7 +755,7 @@ const MORE = {
       ["Joy-Con（单个使用）", "按住滑轨上的同步键，直到指示灯流动。横握使用；左手柄没有 PS 键：使用“设置 PS”。", "b"],
       ["Wii U Pro 和 Wiimote", "按下 Sync 键（红色，在背面或电池盖下）。Wiimote 横握使用。", "b"],
       ["Stadia", "需要 Google 发布的蓝牙固件。按住 Y + Stadia 键直到闪烁。", "b"],
-      ["DualSense", "这是主机自带的手柄：AnyPad 不会配对它。AnyPad 运行时不要关闭它。", "x"]]
+      ["DualSense", "这是主机自带的手柄：AnyPad 不会配对它。", "x"]]
   },
   "zh-Hant": {
     navhome: "首頁", navpads: "控制器", navguide: "指南", navsys: "系統",
@@ -804,7 +777,7 @@ const MORE = {
       ["Joy-Con（單個使用）", "按住滑軌上的同步鍵，直到指示燈流動。橫握使用；左控制器沒有 PS 鍵：使用「設定 PS」。", "b"],
       ["Wii U Pro 和 Wiimote", "按下 Sync 鍵（紅色，在背面或電池蓋下）。Wiimote 橫握使用。", "b"],
       ["Stadia", "需要 Google 發布的藍牙韌體。按住 Y + Stadia 鍵直到閃爍。", "b"],
-      ["DualSense", "這是主機內建的控制器：AnyPad 不會配對它。AnyPad 執行時請勿關閉它。", "x"]]
+      ["DualSense", "這是主機內建的控制器：AnyPad 不會配對它。", "x"]]
   },
   ja: {
     navhome: "ホーム", navpads: "コントローラー", navguide: "ガイド", navsys: "システム",
@@ -827,7 +800,7 @@ const MORE = {
       ["Joy-Con（1本ずつ）", "レールのシンクロボタンをランプが流れるまで押し続けます。横持ちで使用。左側には PS ボタンがないため「PS を設定」を使用。", "b"],
       ["Wii U Pro と Wii リモコン", "Sync ボタン（赤、背面または電池カバーの中）を押します。Wii リモコンは横持ちで使用。", "b"],
       ["Stadia", "Google が公開した Bluetooth ファームウェアが必要です。点滅するまで Y + Stadia ボタンを押し続けます。", "b"],
-      ["DualSense", "本体付属のコントローラーです。AnyPad ではペアリングしません。AnyPad の実行中は電源を切らないでください。", "x"]]
+      ["DualSense", "本体付属のコントローラーです。AnyPad ではペアリングしません。", "x"]]
   },
   ko: {
     navhome: "홈", navpads: "컨트롤러", navguide: "가이드", navsys: "시스템",
@@ -850,7 +823,7 @@ const MORE = {
       ["Joy-Con (한 개씩)", "레일의 동기화 버튼을 표시등이 흐를 때까지 누르세요. 가로로 들고 사용하며, 왼쪽에는 PS 버튼이 없으니 'PS 설정'을 사용하세요.", "b"],
       ["Wii U Pro와 Wii 리모컨", "Sync 버튼(빨간색, 뒷면 또는 배터리 덮개 안)을 누르세요. Wii 리모컨은 가로로 들고 사용합니다.", "b"],
       ["Stadia", "Google이 공개한 블루투스 펌웨어가 필요합니다. 깜빡일 때까지 Y + Stadia 버튼을 누르세요.", "b"],
-      ["DualSense", "본체 기본 컨트롤러입니다. AnyPad는 페어링하지 않습니다. AnyPad 실행 중에는 끄지 마세요.", "x"]]
+      ["DualSense", "본체 기본 컨트롤러입니다. AnyPad는 페어링하지 않습니다.", "x"]]
   },
   ar: {
     navhome: "الرئيسية", navpads: "وحدات التحكم", navguide: "الدليل", navsys: "النظام",
@@ -873,7 +846,7 @@ const MORE = {
       ["Joy-Con (كلٌّ على حدة)", "اضغط مع الاستمرار على زر المزامنة في السكة حتى تجري الأضواء. يُمسك بالعرض؛ الأيسر بلا زر PS: استخدم «إعداد PS».", "b"],
       ["Wii U Pro وWiimote", "اضغط زر Sync (الأحمر، في الخلف أو تحت غطاء البطاريات). يُمسك Wiimote بالعرض.", "b"],
       ["Stadia", "يحتاج إلى برنامج البلوتوث الذي نشرته Google. اضغط Y + زر Stadia حتى يومض.", "b"],
-      ["DualSense", "إنها وحدة التحكم الخاصة بالجهاز: AnyPad لا يقرنها. لا تُطفئها أثناء تشغيل AnyPad.", "x"]]
+      ["DualSense", "إنها وحدة التحكم الخاصة بالجهاز: AnyPad لا يقرنها.", "x"]]
   }
 };
 for (const k in MORE) if (TEXT[k]) Object.assign(TEXT[k], MORE[k]);
@@ -1151,10 +1124,6 @@ $("exit").onclick = () => {
   try { window.close(); } catch (e) {}
   setTimeout(() => { if (history.length > 1) history.back(); }, 250);
   setTimeout(() => { $("exithint").textContent = L.exitfail; }, 800);
-};
-$("dualsense").onclick = async () => {
-  try { await api("POST", "/api/dualsense"); } catch (e) {}
-  refresh();
 };
 $("stop").onclick = async () => {
   if (!confirm(L.stopq)) return;

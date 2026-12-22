@@ -1,3 +1,4 @@
+#include "bt_pick.h"
 #include "evstream.h"
 #include "hci_usb.h"
 #include "log.h"
@@ -16,31 +17,27 @@
 #include <string.h>
 #include <unistd.h>
 
-/* Where the Bluetooth chip may be: ugen0.2 on every console seen so far
- * (MediaTek and Marvell/NXP alike); the others as programs that run on
- * both chips also look. */
-static const char *const k_nodes[] = { "/dev/ugen0.2", "/dev/ugen0.3", "/dev/ugen1.2", "/dev/ugen0.1" };
-#define NODE        (g_ctx.node[0] ? g_ctx.node : k_nodes[0])
+/* Where to look: /dev/ugen<bus>.<address>. The address changes each time the
+ * adapter is plugged in. Address 1 is each bus's root hub. */
+#define N_BUS       8
+#define N_ADDR      128
+#define BUSY_TRIES  4       /* looks at a node another program has open ... */
+#define BUSY_WAIT   100     /* ... and ms between them */
 
-/* The endpoints are read from the chip's configuration descriptor. These are
- * a layout used only if the descriptor cannot be read: on a PS5 fat with
- * firmware 10.01 it is wrong (events come on
- * 0x81 and ACL on 0x82), which is why the descriptor is trusted instead. */
-#define EP_EVENTS_DEFAULT   0x82
-#define EP_ACL_IN_DEFAULT   0x81
-#define EP_ACL_OUT_DEFAULT  0x01
-#define MPS_EVENTS_DEFAULT  16
-
-/* Reads kept pending to win packets from the system's driver. The kernel
- * caps the transfers one process may have open (around 65), so events get
- * buffers sized for the largest event and ACL reads take the rest. */
-#define N_EVENT_RD  40
-#define N_ACL_RD    20
-#define ACL_BUF     HCI_PKT_MAX
+/* Reads kept pending. Nobody else reads the adapter, and it holds a packet
+ * until a read asks for it, so these only have to cover the time between two
+ * pumps. */
+#define N_EVENT_RD  8
+#define N_ACL_RD    8
+#define XFER_BUF    HCI_PKT_MAX
+/* A whole number of USB packets (64 bytes at full speed, 512 at high speed):
+ * a read that ends inside a packet fails. */
+#define ACL_READ    1024
 
 #define X_ACL_OUT   (N_EVENT_RD + N_ACL_RD)
-#define X_ACL_OUT2  (X_ACL_OUT + 1)     /* the chip's second bulk OUT, tried if the first never finishes */
-#define N_XFER      (X_ACL_OUT2 + 1)
+#define N_XFER      (X_ACL_OUT + 1)
+
+#define ST_STALLED  22      /* USB_ERR_STALLED */
 
 #define RING        64
 
@@ -55,7 +52,7 @@ typedef struct {
     struct usb_fs_endpoint ep[N_XFER];
     void *bufp[N_XFER][1];
     uint32_t lenp[N_XFER][1];
-    unsigned char buf[N_XFER][ACL_BUF];
+    unsigned char buf[N_XFER][XFER_BUF];
     unsigned char busy[N_XFER];
     int n_event, n_acl;             /* reads actually opened */
     long t_topup;                   /* when the missing reads were last tried again */
@@ -64,19 +61,14 @@ typedef struct {
 
     /* The HCI function in use and its endpoints. */
     int iface;                      /* its interface number: where commands go */
-    uint8_t ep_events, ep_acl_in, ep_acl_out, ep_acl_out2;
-    int out_idx;                    /* the OUT transfer in use: X_ACL_OUT or X_ACL_OUT2 */
-    int out2_open;
+    uint8_t ep_events, ep_acl_in, ep_acl_out;
     int out_done_logged;
     int ev_read_len;                /* one packet of the events endpoint */
-    int n_functions;                /* how many the chip has, for the log */
+    int n_functions;                /* how many the adapter has, for the log */
     evstream es;
-    long yield_until;               /* event reads left to the system until then */
-    int yield_acl;                  /* ACL reads left to the system too during the yield */
-    int ev_want;                    /* event reads to keep pending (dialog mode: fewer when idle) */
-    int ev_len;                     /* length asked of each event read (dialog mode) */
+    aclstream as;
 
-    char node[16];                  /* the device node in use */
+    char node[24];                  /* the device node in use */
 
     /* What was seen, for diag(). */
     struct usb_device_descriptor dd;
@@ -171,9 +163,6 @@ static int xfer_start(usb_ctx *c, int index, int length)
     return 1;
 }
 
-/* A finished read ends on a short packet, so it holds whole HCI packets
- * unless the system's read took the start of one: a trailing part that
- * does not add up is dropped. */
 static void event_done(void *ctx, const uint8_t *ev, int len)
 {
     usb_ctx *c = ctx;
@@ -187,67 +176,97 @@ static void event_done(void *ctx, const uint8_t *ev, int len)
     ring_put(&c->events, ev, len);
 }
 
+static void acl_done(void *ctx, const uint8_t *pkt, int len)
+{
+    usb_ctx *c = ctx;
+
+    c->acl_seen++;
+    ring_put(&c->acl, pkt, len);
+}
+
 static void split_read(usb_ctx *c, int index)
 {
     const unsigned char *p = c->buf[index];
-    int n = (int)c->lenp[index][0], off = 0;
+    int n = (int)c->lenp[index][0];
 
-    if (index < N_EVENT_RD) {           /* a piece of the event stream */
-        evstream_feed(&c->es, p, n, now_ms(), event_done, c);
+    if (index >= N_EVENT_RD) {
+        aclstream_feed(&c->as, p, n, n < ACL_READ, acl_done, c);
         return;
     }
-    while (off + 4 <= n) {              /* ACL: whole packets */
-        int total = 4 + (int)le16(p + off + 2);
-        if (off + total > n) break;
-        c->acl_seen++;
-        ring_put(&c->acl, p + off, total);
-        off += total;
+    /* A piece of the event stream. No piece goes to another reader, so a half
+     * event is not timed out (the clock stays at 0): its rest may be read late
+     * only because AnyPad was busy. A short USB packet ends an event, so a
+     * half one left after it is dropped. */
+    evstream_feed(&c->es, p, n, 0, event_done, c);
+    if (n < c->ev_read_len && c->es.len) {
+        c->es.len = 0;
+        c->es.dropped++;
     }
 }
 
+static int gone(int err)
+{
+    return err == ENXIO || err == ENODEV || err == EBADF;
+}
+
+/* Collects the finished transfers. Returns 1 if any read brought data. */
 static int reap(usb_ctx *c)
 {
     struct usb_fs_complete done;
     int any = 0;
 
     for (;;) {
+        int i;
+
         memset(&done, 0, sizeof done);
-        if (ioctl(c->fd, USB_FS_COMPLETE, &done) != 0) break;
-        any = 1;
-        if (done.ep_index >= N_XFER) continue;
-        c->busy[done.ep_index] = 0;
-        if (done.ep_index == X_ACL_OUT || done.ep_index == X_ACL_OUT2) {
-            if (c->ep[done.ep_index].status)
-                log_line("usb: ACL out status %u", (unsigned)c->ep[done.ep_index].status);
+        if (ioctl(c->fd, USB_FS_COMPLETE, &done) != 0) {
+            /* EBUSY: nothing finished. With every read pending, this is the
+             * only call that tells the adapter was unplugged. */
+            if (gone(errno)) c->dead = 1;
+            break;
+        }
+        i = done.ep_index;
+        if (i >= N_XFER) continue;
+        c->busy[i] = 0;
+        if (c->ep[i].status == ST_STALLED) c->ep[i].flags |= USB_FS_FLAG_CLEAR_STALL;
+        else c->ep[i].flags &= (uint16_t)~USB_FS_FLAG_CLEAR_STALL;
+        if (i == X_ACL_OUT) {
+            if (c->ep[i].status)
+                log_line("usb: ACL out status %u", (unsigned)c->ep[i].status);
             else if (!c->out_done_logged) {
                 c->out_done_logged = 1;
-                log_line("usb: first ACL packet written on endpoint %#x",
-                         done.ep_index == X_ACL_OUT ? c->ep_acl_out : c->ep_acl_out2);
+                log_line("usb: first ACL packet written on endpoint %#x", c->ep_acl_out);
             }
             continue;
         }
         if (c->reads_done == 0) {
-            int n = (int)c->lenp[done.ep_index][0];
-            c->first_idx = done.ep_index;
+            int n = (int)c->lenp[i][0];
+            c->first_idx = i;
             c->first_len = n;
-            c->first_frames = c->ep[done.ep_index].aFrames;
-            memcpy(c->first_bytes, c->buf[done.ep_index], n < 16 ? (size_t)n : 16);
+            c->first_frames = c->ep[i].aFrames;
+            memcpy(c->first_bytes, c->buf[i], n < 16 ? (size_t)n : 16);
         }
         c->reads_done++;
         {
-            unsigned st = (unsigned)c->ep[done.ep_index].status;
+            unsigned st = (unsigned)c->ep[i].status;
             c->status_hist[st < 47 ? st : 47]++;
         }
-        if (c->ep[done.ep_index].status == 0 && c->ep[done.ep_index].aFrames) split_read(c, done.ep_index);
-        else c->reads_empty++;
+        if (c->ep[i].status == 0 && c->ep[i].aFrames) {
+            split_read(c, i);
+            any = 1;
+            continue;
+        }
+        if (c->reads_empty++ == 0)
+            log_line("usb: a read of %s failed, status %u", i < N_EVENT_RD ? "events" : "ACL",
+                     (unsigned)c->ep[i].status);
+        if (i < N_EVENT_RD) c->es.len = 0;      /* the rest of a half packet is lost with it */
+        else c->as.len = 0;
     }
     return any;
 }
 
-/* If the controller was opened with fewer reads than wanted (another payload
- * still held some of its transfers), the missing ones are asked for again
- * every few seconds: when the other one lets go, this one recovers by itself
- * instead of running thin until it is restarted. */
+/* If the kernel gave fewer reads than wanted, the missing ones are asked for
+ * again every few seconds. */
 static void topup_reads(usb_ctx *c)
 {
     long now = now_ms();
@@ -256,8 +275,8 @@ static void topup_reads(usb_ctx *c)
     if (c->n_event >= N_EVENT_RD && c->n_acl >= N_ACL_RD) return;
     if (now - c->t_topup < 5000) return;
     c->t_topup = now;
-    while (c->n_event < N_EVENT_RD && xfer_open_quiet(c, c->n_event, c->ep_events, ACL_BUF)) c->n_event++;
-    while (c->n_acl < N_ACL_RD && xfer_open_quiet(c, N_EVENT_RD + c->n_acl, c->ep_acl_in, ACL_BUF)) c->n_acl++;
+    while (c->n_event < N_EVENT_RD && xfer_open_quiet(c, c->n_event, c->ep_events, XFER_BUF)) c->n_event++;
+    while (c->n_acl < N_ACL_RD && xfer_open_quiet(c, N_EVENT_RD + c->n_acl, c->ep_acl_in, ACL_READ)) c->n_acl++;
     if (c->n_event != before_e || c->n_acl != before_a)
         log_line("usb: more reads opened: %d event and %d ACL (wanted %d and %d)", c->n_event, c->n_acl,
                  N_EVENT_RD, N_ACL_RD);
@@ -274,11 +293,14 @@ static void keep_reads_pending(usb_ctx *c)
 {
     int i;
 
-    if (now_ms() >= c->yield_until) topup_reads(c);
-    for (i = 0; i < c->n_event && i < c->ev_want && now_ms() >= c->yield_until; i++)
-        if (!c->busy[i]) xfer_start(c, i, c->ev_len);
-    for (i = 0; i < c->n_acl && !(c->yield_acl && now_ms() < c->yield_until); i++)
-        if (!c->busy[N_EVENT_RD + i]) xfer_start(c, N_EVENT_RD + i, ACL_BUF);
+    topup_reads(c);
+    /* One USB packet per event read: an event whose length is a multiple of
+     * the packet size does not end on a short packet, and a longer read would
+     * hold it back until the next event. */
+    for (i = 0; i < c->n_event; i++)
+        if (!c->busy[i]) xfer_start(c, i, c->ev_read_len);
+    for (i = 0; i < c->n_acl; i++)
+        if (!c->busy[N_EVENT_RD + i]) xfer_start(c, N_EVENT_RD + i, ACL_READ);
 }
 
 /* ---- hci_ops ------------------------------------------------------------- */
@@ -316,31 +338,19 @@ static int op_acl_send(void *ctx, const unsigned char *pkt, int len)
     usb_ctx *c = ctx;
     long deadline = now_ms() + 500;
 
-    if (len > ACL_BUF) return 0;
-    while (c->busy[c->out_idx]) {
+    if (len < 4 || len > XFER_BUF) return 0;
+    while (c->busy[X_ACL_OUT]) {
         reap(c);
-        if (!c->busy[c->out_idx]) break;
+        if (!c->busy[X_ACL_OUT]) break;
+        if (c->dead) return 0;
         if (now_ms() >= deadline) {
-            /* The write never finished: the chip may take ACL on its other
-             * bulk OUT endpoint. Try it once, and say so. */
-            if (c->out_idx == X_ACL_OUT && c->out2_open) {
-                struct usb_fs_stop st;
-
-                memset(&st, 0, sizeof st);
-                st.ep_index = (uint8_t)X_ACL_OUT;
-                ioctl(c->fd, USB_FS_STOP, &st);
-                c->busy[X_ACL_OUT] = 0;
-                c->out_idx = X_ACL_OUT2;
-                log_line("usb: ACL out %#x never finished; switching to %#x", c->ep_acl_out, c->ep_acl_out2);
-                break;
-            }
             log_line("usb: ACL out still busy");
             return 0;
         }
         usleep(500);
     }
-    memcpy(c->buf[c->out_idx], pkt, (size_t)len);
-    return xfer_start(c, c->out_idx, len);
+    memcpy(c->buf[X_ACL_OUT], pkt, (size_t)len);
+    return xfer_start(c, X_ACL_OUT, len);
 }
 
 static int op_pump(void *ctx, int timeout_ms)
@@ -355,73 +365,9 @@ static int op_pump(void *ctx, int timeout_ms)
         keep_reads_pending(c);
         any = reap(c);
         if (c->events.count || c->acl.count) return 1;
-        if (any) continue;
-        if (now_ms() >= deadline) return 0;
-        usleep(1000);
+        if (now_ms() >= deadline) return c->dead ? -1 : 0;
+        if (!any) usleep(1000);
     }
-}
-
-static void op_event_len(void *ctx, int n)
-{
-    usb_ctx *c = ctx;
-    struct usb_fs_stop st;
-    int i;
-
-    if (n < 8) n = 8;
-    if (n > ACL_BUF) n = ACL_BUF;
-    if (n == c->ev_len) return;
-    c->ev_len = n;
-    for (i = 0; i < c->n_event; i++) {         /* started again with the new length */
-        if (!c->busy[i]) continue;
-        memset(&st, 0, sizeof st);
-        st.ep_index = (uint8_t)i;
-        ioctl(c->fd, USB_FS_STOP, &st);
-    }
-    reap(c);
-    log_line("usb: event reads of %d bytes", n);
-}
-
-static void op_event_reads(void *ctx, int n)
-{
-    usb_ctx *c = ctx;
-    struct usb_fs_stop st;
-    int i;
-
-    if (n < 0) n = 0;
-    if (n > N_EVENT_RD) n = N_EVENT_RD;
-    if (n == c->ev_want) return;
-    c->ev_want = n;
-    for (i = n; i < c->n_event; i++) {
-        if (!c->busy[i]) continue;
-        memset(&st, 0, sizeof st);
-        st.ep_index = (uint8_t)i;
-        ioctl(c->fd, USB_FS_STOP, &st);
-    }
-    reap(c);
-}
-
-/* Leaves the events to the system's driver for a while: our pending event
- * reads are stopped and not renewed until then, so the system's own read is
- * the only one in line (a DualSense reconnecting to the console pages this
- * controller, and only the system can answer it). */
-static void op_yield(void *ctx, int ms)
-{
-    usb_ctx *c = ctx;
-    struct usb_fs_stop st;
-    int i;
-
-    c->yield_until = now_ms() + ms;
-    for (i = 0; i < N_EVENT_RD + N_ACL_RD; i++) {
-        int acl = i >= N_EVENT_RD;
-        if (acl ? (!c->yield_acl || i - N_EVENT_RD >= c->n_acl) : i >= c->n_event) continue;
-        if (!c->busy[i]) continue;
-        memset(&st, 0, sizeof st);
-        st.ep_index = (uint8_t)i;
-        ioctl(c->fd, USB_FS_STOP, &st);
-    }
-    reap(c);
-    if (ms > 0) log_line("usb: event%s reads left to the system for %d ms", c->yield_acl ? " and ACL" : "", ms);
-    else log_line("usb: reads taken back from the system");
 }
 
 static int op_next_event(void *ctx, unsigned char *out, int max)
@@ -461,7 +407,7 @@ static void op_close(void *ctx)
 
 /* Why the controller may not be answering: what the device is, whether
  * anything at all came in, in which state the transfers finished, and the
- * first events the system's own traffic put in front of us. */
+ * first events. */
 static void op_diag(void *ctx)
 {
     usb_ctx *c = ctx;
@@ -478,13 +424,14 @@ static void op_diag(void *ctx)
         log_line("diag: the device descriptor could not be read");
     log_line("diag: %u reads finished (%u empty or failed); %u events and %u ACL packets seen",
              c->reads_done, c->reads_empty, c->events_seen, c->acl_seen);
+    log_line("diag: %u broken events and %u broken ACL pieces dropped", c->es.dropped, c->as.dropped);
     if (c->reads_done) {
         for (k = 0; k < c->first_len && k < 16; k++) snprintf(hex + 3 * k, 4, "%02x ", c->first_bytes[k]);
         if (c->first_len <= 0) hex[0] = '\0';
         log_line("diag: the first read to finish was transfer %d (%s), %d bytes in %d frame(s): %s",
                  c->first_idx, c->first_idx < N_EVENT_RD ? "events" : "ACL in",
                  c->first_len, c->first_frames, hex);
-        log_line("diag: using interface %d: events %#x, ACL in %#x, ACL out %#x (%d HCI function(s) in the chip)",
+        log_line("diag: using interface %d: events %#x, ACL in %#x, ACL out %#x (%d HCI function(s) in the adapter)",
                  c->iface, c->ep_events, c->ep_acl_in, c->ep_acl_out, c->n_functions);
     }
     for (i = 0; i < 48; i++)
@@ -498,8 +445,7 @@ static void op_diag(void *ctx)
 
     /* Read-only questions about the device: what it calls itself, its whole
      * configuration (every interface and endpoint), and which kernel driver
-     * has each interface. This is what shows how this firmware lays the chip
-     * out. Nothing here sends anything to it or takes anything from it. */
+     * has each interface. */
     {
         struct usb_device_info di;
         struct usb_gen_descriptor gd;
@@ -541,9 +487,9 @@ static void op_diag(void *ctx)
     }
 }
 
-/* The HCI function and endpoints to use, from the chip's own descriptor: the
- * first function in descriptor order. (The second one is where the system
- * runs the DualSense; the first was silent in every trial.) */
+/* The HCI function and endpoints to use, from the adapter's own descriptor:
+ * the first function in descriptor order. An adapter has one, on interface 0;
+ * interface 1 carries voice and is no HCI function. */
 static int choose_endpoints(usb_ctx *c)
 {
     struct usb_gen_descriptor gd;
@@ -566,101 +512,163 @@ static int choose_endpoints(usb_ctx *c)
         c->ep_events = f[0].ep_events;
         c->ep_acl_in = f[0].ep_acl_in;
         c->ep_acl_out = f[0].ep_acl_out;
-        c->ep_acl_out2 = usb_spare_acl_out(&f[0]);
-        c->ev_read_len = f[0].mps_events >= 8 && f[0].mps_events <= 64 ? f[0].mps_events : MPS_EVENTS_DEFAULT;
+        if (usb_spare_acl_out(&f[0])) c->ep_acl_out = usb_spare_acl_out(&f[0]);
+        c->ev_read_len = f[0].mps_events >= 8 && f[0].mps_events <= 64 ? f[0].mps_events : 16;
         return n;
     }
     return 0;
 }
 
-static void default_endpoints(usb_ctx *c)
+/* If a kernel driver has the interface, makes it let go: its reads would take
+ * packets from ours. Returns 0 if it does not. */
+static int free_interface(usb_ctx *c)
 {
-    log_line("usb: no HCI function found in the descriptor; using the default layout");
-    c->iface = 0;
-    c->ep_events = EP_EVENTS_DEFAULT;
-    c->ep_acl_in = EP_ACL_IN_DEFAULT;
-    c->ep_acl_out = EP_ACL_OUT_DEFAULT;
-    c->ev_read_len = MPS_EVENTS_DEFAULT;
-}
+    struct usb_gen_descriptor gd;
+    char name[64];
+    int n = c->iface;
 
-static int op_chip_vendor(void *ctx);
-
-static void op_yield_acl(void *ctx, int on)
-{
-    ((usb_ctx *)ctx)->yield_acl = on;
-}
-
-static const hci_ops k_usb_ops = {
-    op_cmd, op_acl_send, op_pump, op_next_event, op_next_acl, op_close, op_diag, op_yield, op_missing_reads,
-    op_event_reads, op_event_len, op_chip_vendor, op_yield_acl,
-};
-
-/* Opens one device node and reads its device descriptor. */
-static int open_node(usb_ctx *c, const char *path, int log_failure)
-{
-    snprintf(c->node, sizeof c->node, "%s", path);
-    c->fd = open(path, O_RDWR);
-    if (c->fd < 0) {
-        if (log_failure) log_line("usb: open %s: errno %d", path, errno);
+    if (ioctl(c->fd, USB_IFACE_DRIVER_ACTIVE, &n) != 0) return 1;       /* no driver */
+    memset(&gd, 0, sizeof gd);
+    memset(name, 0, sizeof name);
+    gd.ugd_data = name;
+    gd.ugd_maxlen = sizeof name - 1;
+    gd.ugd_iface_index = (uint8_t)c->iface;
+    if (ioctl(c->fd, USB_GET_IFACE_DRIVER, &gd) != 0) snprintf(name, sizeof name, "?");
+    n = c->iface;
+    if (ioctl(c->fd, USB_IFACE_DRIVER_DETACH, &n) != 0) {
+        log_line("usb: %s: driver \"%.40s\" does not let go of interface %d: errno %d", c->node, name, c->iface, errno);
         return 0;
     }
-    c->dd_ok = ioctl(c->fd, USB_GET_DEVICE_DESC, &c->dd) == 0;
-    if (c->dd_ok)
-        log_line("usb: %s is %04x:%04x", path, UGETW(c->dd.idVendor), UGETW(c->dd.idProduct));
+    log_line("usb: %s: driver \"%.40s\" detached from interface %d", c->node, name, c->iface);
     return 1;
 }
 
-static int g_chip_vendor;
-static char g_chip_name[40];
+/* ---- finding the adapter -------------------------------------------------- */
 
-/* Which chip this is: it decides what is safe to change on it. */
-static void log_chip(usb_ctx *c)
+/* Looks at one node: opens it, reads the device descriptor and, unless it is
+ * the adapter, closes it at once. Nothing is read from the device itself (the
+ * kernel keeps the descriptor). Returns 1 with the node left open if it is the
+ * adapter, 0 if not, -1 if another program has it open. */
+static int look_at(usb_ctx *c, unsigned bus, unsigned addr)
 {
-    unsigned vid = UGETW(c->dd.idVendor);
+    unsigned vid, pid;
+    int kind, err;
 
-    g_chip_vendor = (int)vid;
-    snprintf(g_chip_name, sizeof g_chip_name, "%s (%04x:%04x)", vid == 0x0E8D ? "MediaTek" : vid == 0x1286 ? "Marvell/NXP" : "USB",
-             vid, UGETW(c->dd.idProduct));
-    if (vid == 0x0E8D)
-        log_line("chip: MediaTek (%04x:%04x)", vid, UGETW(c->dd.idProduct));
-    else if (vid == 0x1286)
-        log_line("chip: Marvell/NXP (%04x:%04x): the system's page scan is left as it is", vid, UGETW(c->dd.idProduct));
-    else
-        log_line("chip: %04x:%04x, not seen before", vid, UGETW(c->dd.idProduct));
+    snprintf(c->node, sizeof c->node, "/dev/ugen%u.%u", bus, addr);
+    c->fd = open(c->node, O_RDWR);
+    if (c->fd < 0) {
+        err = errno;
+        if (err == EBUSY) return -1;
+        if (err != ENOENT && err != ENXIO) log_line("usb: open %s: errno %d", c->node, err);
+        return 0;
+    }
+    c->dd_ok = ioctl(c->fd, USB_GET_DEVICE_DESC, &c->dd) == 0;
+    err = errno;
+    vid = c->dd_ok ? UGETW(c->dd.idVendor) : 0;
+    pid = c->dd_ok ? UGETW(c->dd.idProduct) : 0;
+    kind = bt_pick_classify(vid, pid);
+    if (kind == BT_PICK_ADAPTER) {
+        log_line("usb: %s is %04x:%04x, a Bluetooth adapter", c->node, vid, pid);
+        return 1;
+    }
+    close(c->fd);
+    c->fd = -1;
+    if (!c->dd_ok) log_line("usb: %s: device descriptor: errno %d", c->node, err);
+    else log_line("usb: %s is %04x:%04x, %s", c->node, vid, pid,
+                  kind == BT_PICK_INTERNAL ? "the console's own Bluetooth: not used" : "not an adapter: left alone");
+    c->dd_ok = 0;
+    return 0;
 }
 
-int hci_usb_chip_vendor(void) { return g_chip_vendor; }
-const char *hci_usb_chip_name(void) { return g_chip_name; }
+/* Finds the adapter and leaves its node open. A node opens only once, so one
+ * that is busy may be a pad another payload reads, or the adapter while that
+ * payload checks what it is: those are looked at again for a moment. */
+static int find_adapter(usb_ctx *c)
+{
+    static unsigned char look[N_BUS][N_ADDR];
+    unsigned bus, addr;
+    int try, busy = 0;
 
-static int op_chip_vendor(void *ctx) { (void)ctx; return g_chip_vendor; }
+    memset(look, 1, sizeof look);
+    for (try = 0; try < BUSY_TRIES; try++) {
+        if (try) usleep(BUSY_WAIT * 1000);
+        busy = 0;
+        for (bus = 0; bus < N_BUS; bus++)
+            for (addr = 2; addr < N_ADDR; addr++) {
+                int r;
+
+                if (!look[bus][addr] || bt_pick_node_reserved(bus, addr)) continue;
+                r = look_at(c, bus, addr);
+                if (r > 0) return 1;
+                look[bus][addr] = r < 0;
+                busy += r < 0;
+            }
+        if (!busy) break;
+    }
+    for (bus = 0; busy && bus < N_BUS; bus++)
+        for (addr = 2; addr < N_ADDR; addr++)
+            if (look[bus][addr] && !bt_pick_node_reserved(bus, addr))
+                log_line("usb: /dev/ugen%u.%u is in use by another program", bus, addr);
+    log_line("usb: no Bluetooth adapter found; the console's own Bluetooth is never used");
+    return 0;
+}
+
+static unsigned g_vid, g_pid;           /* the adapter opened last, 0 before */
+static int g_missing;
+static char g_chip_name[40];
+
+int hci_usb_chip_vendor(void) { return (int)g_vid; }
+const char *hci_usb_chip_name(void) { return g_chip_name; }
+int hci_usb_missing(void) { return g_missing; }
+int hci_usb_dedicated(void) { return bt_pick_classify(g_vid, g_pid) == BT_PICK_ADAPTER; }
+int hci_usb_needs_rtl_fw(void) { return bt_pick_is_realtek(g_vid, g_pid); }
+
+static int op_chip_vendor(void *ctx) { (void)ctx; return hci_usb_chip_vendor(); }
+static int op_dedicated(void *ctx) { (void)ctx; return hci_usb_dedicated(); }
+
+/* The operations that leave events to the system (yield, event_reads,
+ * event_len, yield_acl) are absent: nobody else reads the adapter, and an
+ * event not read by AnyPad would be an event it misses. */
+static const hci_ops k_usb_ops = {
+    .cmd = op_cmd,
+    .acl_send = op_acl_send,
+    .pump = op_pump,
+    .next_event = op_next_event,
+    .next_acl = op_next_acl,
+    .close = op_close,
+    .diag = op_diag,
+    .missing_reads = op_missing_reads,
+    .chip_vendor = op_chip_vendor,
+    .dedicated = op_dedicated,
+};
 
 int hci_usb_open(hci_t *out)
 {
     usb_ctx *c = &g_ctx;
     struct usb_fs_init init;
     int i;
-    size_t k;
 
     memset(c, 0, sizeof *c);
     c->fd = -1;
-    /* The first node that is a Bluetooth chip (an HCI function in its
-     * descriptor); if none is, ugen0.2 with the default layout, as before. */
-    for (k = 0; k < sizeof k_nodes / sizeof k_nodes[0] && c->fd < 0; k++) {
-        if (!open_node(c, k_nodes[k], k == 0)) continue;
-        if (choose_endpoints(c) > 0) break;
-        close(c->fd);
-        c->fd = -1;
+    g_vid = g_pid = 0;
+    g_chip_name[0] = '\0';
+    g_missing = !find_adapter(c);
+    if (g_missing) return 0;
+
+    if (choose_endpoints(c) <= 0) {
+        log_line("usb: %s: no HCI function in its descriptor", c->node);
+        op_close(c);
+        return 0;
     }
-    if (c->fd < 0) {
-        if (!open_node(c, k_nodes[0], 1)) return 0;
-        default_endpoints(c);
+    if (!free_interface(c)) {
+        op_close(c);
+        return 0;
     }
-    if (c->dd_ok) log_chip(c);
     evstream_init(&c->es);
 
     for (i = 0; i < N_XFER; i++) {
         c->bufp[i][0] = c->buf[i];
-        c->lenp[i][0] = ACL_BUF;
+        c->lenp[i][0] = XFER_BUF;
         c->ep[i].ppBuffer = c->bufp[i];
         c->ep[i].pLength = c->lenp[i];
         c->ep[i].nFrames = 1;
@@ -669,8 +677,6 @@ int hci_usb_open(hci_t *out)
     /* A bulk OUT transfer that is a multiple of the packet size must end
      * with a zero-length packet. */
     c->ep[X_ACL_OUT].flags = USB_FS_FLAG_FORCE_SHORT;
-    c->ep[X_ACL_OUT2].flags = USB_FS_FLAG_FORCE_SHORT;
-    c->out_idx = X_ACL_OUT;
 
     memset(&init, 0, sizeof init);
     init.pEndpoints = c->ep;
@@ -683,32 +689,25 @@ int hci_usb_open(hci_t *out)
 
     /* The OUT transfer first: if the kernel's budget runs out, it must not
      * be the one left without a transfer. */
-    if (!xfer_open(c, X_ACL_OUT, c->ep_acl_out, ACL_BUF)) {
+    if (!xfer_open(c, X_ACL_OUT, c->ep_acl_out, XFER_BUF)) {
         op_close(c);
         return 0;
     }
-    /* The spare OUT is opened only if it is there; its absence is no failure. */
-    if (c->ep_acl_out2) c->out2_open = xfer_open(c, X_ACL_OUT2, c->ep_acl_out2, ACL_BUF);
-    /* On this chip (MediaTek 0e8d:3603) the bulk OUT the descriptor names
-     * first (0x01) takes HCI commands, not ACL: an ACL packet written there
-     * runs as a command whose opcode is its header (handle 0x033 with its
-     * flags reads as 0x2033), answered "unknown command" to whoever reads
-     * events, the system's stack included. ACL goes to the other one (0x02)
-     * from the start; 0x01 only if there is no other. */
-    if (c->out2_open) c->out_idx = X_ACL_OUT2;
-    c->ev_want = N_EVENT_RD;
-    c->ev_len = c->ev_read_len;
     for (c->n_event = 0; c->n_event < N_EVENT_RD; c->n_event++)
-        if (!xfer_open(c, c->n_event, c->ep_events, ACL_BUF)) break;
+        if (!xfer_open(c, c->n_event, c->ep_events, XFER_BUF)) break;
     for (c->n_acl = 0; c->n_acl < N_ACL_RD; c->n_acl++)
-        if (!xfer_open(c, N_EVENT_RD + c->n_acl, c->ep_acl_in, ACL_BUF)) break;
+        if (!xfer_open(c, N_EVENT_RD + c->n_acl, c->ep_acl_in, ACL_READ)) break;
     if (!c->n_event || !c->n_acl) {
         op_close(c);
         return 0;
     }
 
-    log_line("usb: controller open beside the system: %d event reads, %d ACL reads",
-             c->n_event, c->n_acl);
+    g_vid = UGETW(c->dd.idVendor);
+    g_pid = UGETW(c->dd.idProduct);
+    snprintf(g_chip_name, sizeof g_chip_name, "%s (%04x:%04x)", bt_pick_is_realtek(g_vid, g_pid) ? "Realtek" : "USB",
+             g_vid, g_pid);
+    log_line("usb: %s open, for AnyPad alone: %d event reads of %d bytes, %d ACL reads of %d", c->node,
+             c->n_event, c->ev_read_len, c->n_acl, ACL_READ);
     out->ops = &k_usb_ops;
     out->ctx = c;
     return 1;
