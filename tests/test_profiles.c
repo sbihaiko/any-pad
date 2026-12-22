@@ -200,6 +200,35 @@ static void test_switch(void)
     CHECK((st.buttons & 0x2000) && !(st.buttons & 0xF0));
     CHECK(st.lx == 0x80 && st.rx == 0 && st.ry == 0xFF);
 
+    {   /* a stick that travels further than SWITCH_STICK_RANGE keeps its whole travel */
+        unsigned char rr[49];
+        unsigned x, y, i, xs[3] = { 2048 + 2000, 2048 + 1000, 2048 - 1600 };
+        uint8_t got[3];
+
+        memset(ctx, 0, sizeof ctx);
+        for (i = 0; i < 16; i++) {          /* the resting reports first */
+            memset(rr, 0, sizeof rr);
+            rr[0] = 0x30;
+            x = 2048; y = 2048;
+            rr[6] = (unsigned char)x; rr[7] = (unsigned char)((x >> 8) | (y & 0x0F) << 4); rr[8] = (unsigned char)(y >> 4);
+            rr[9] = (unsigned char)x; rr[10] = (unsigned char)((x >> 8) | (y & 0x0F) << 4); rr[11] = (unsigned char)(y >> 4);
+            p->parse(ctx, rr, sizeof rr, &st);
+        }
+        for (i = 0; i < 3; i++) {
+            memset(rr, 0, sizeof rr);
+            rr[0] = 0x30;
+            x = xs[i]; y = 2048;
+            rr[6] = (unsigned char)x; rr[7] = (unsigned char)((x >> 8) | (y & 0x0F) << 4); rr[8] = (unsigned char)(y >> 4);
+            x = 2048;
+            rr[9] = (unsigned char)x; rr[10] = (unsigned char)((x >> 8) | (y & 0x0F) << 4); rr[11] = (unsigned char)(y >> 4);
+            p->parse(ctx, rr, sizeof rr, &st);
+            got[i] = st.lx;
+        }
+        CHECK(got[0] == 255);               /* the end of its travel is the full value */
+        CHECK(got[1] >= 189 && got[1] <= 193);  /* half its travel is about half, not 207 as with 1600 */
+        CHECK(got[2] == 1);                 /* the other direction keeps the usual range */
+    }
+
     {   /* sticks that rest off-centre are re-centred after the first reports */
         unsigned char rr[49];
         unsigned x, y, i;

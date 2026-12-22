@@ -11,12 +11,15 @@
 
 ## This fork: what differs from the parent project
 
-This repository is a fork of [elmonomalvad0/any-pad](https://github.com/elmonomalvad0/any-pad), based on its 0.9.5-beta. The fork is at **0.9.13-beta**. It adds console user handling: each pad follows the user who uses it, and a pad and its user leave together. Everything else is the parent project's work, and the sections below are the parent's README (only this section and [CHANGELOG.md](CHANGELOG.md) describe the fork).
+This repository is a fork of [elmonomalvad0/any-pad](https://github.com/elmonomalvad0/any-pad), based on its 0.9.5-beta. The fork is at **0.9.21-beta**. It runs on a USB Bluetooth adapter of its own instead of the console's chip, and it adds console user handling: each pad follows the user who uses it, and a pad and its user leave together. Everything else is the parent project's work, and the sections below are the parent's README (only this section and [CHANGELOG.md](CHANGELOG.md) describe the fork).
 
-Tested on a PS5 with firmware 11.20, the Marvell/NXP Bluetooth chip (1286:2059) and an Xbox Wireless Controller (045e:02e0), with two signed-in users.
+> **0.9.21-beta has not run on a console yet.** The adapter support is tested only on a computer, against simulators. The firmware load, the adapter's USB descriptor and reconnection still need a test with a real TP-Link UB500.
 
-| | Parent (0.9.5-beta) | This fork (0.9.13-beta) |
+Versions up to 0.9.20-beta were tested on a PS5 with firmware 11.20, the Marvell/NXP Bluetooth chip (1286:2059) and an Xbox Wireless Controller (045e:02e0), with two signed-in users.
+
+| | Parent (0.9.5-beta) | This fork (0.9.21-beta) |
 |---|---|---|
+| Bluetooth | The console's own chip, shared with the system | A USB adapter for AnyPad alone; the console's chip is never opened |
 | User a new pad is bound to | The user chosen when AnyPad starts | The user on the screen when the pad connects (or `bind_user`) |
 | User of a pad after someone picks another user for it | Not tracked | Tracked live from the console's owner events |
 | Pad switched off | The virtual DualSense is removed; users stay signed in | The pad's **current** user is signed out (`logout_on_pad_off`, on by default) |
@@ -24,6 +27,10 @@ Tested on a PS5 with firmware 11.20, the Marvell/NXP Bluetooth chip (1286:2059) 
 | Who uses each pad | Not shown | Shown on the page, in `/api/state` (`pads[].user`, `users`) and in the log |
 | Bind to a user who signed out | Fails with `0x809b0081` | The signed-in list is read again before each bind |
 | Paired pads after a restart | Forgotten: every run starts clean | Kept (`keep_pairs`, on by default): a paired pad reconnects by itself |
+| Pad the system already holds | Called again on every search | Left alone for the rest of the search (status `0x0b`) |
+| Switch Pro stick range | Fixed scale | Each direction learns its real travel, so a short stick still reaches the full value |
+| Switch Pro pad that reopens its channels | Freezes | Gets its wake-up sequence again |
+| Stick response curve | None | Per pad, by Bluetooth address (`stick_curve`) |
 
 ### How the fork knows who uses a pad
 
@@ -41,11 +48,47 @@ The settings file is `/data/anypad/settings.txt`, one `key=value` per line:
 | `disconnect_on_logout` | `0` | Disconnect a pad when its user signs out (the pad stays paired) |
 | `keep_pairs` | `1` | Keep paired pads in `/data/anypad/pads.db` between runs; `0` pairs anew every run, as the parent does |
 
+A response curve for the sticks of one pad takes a line of its own, `stick_curve <address> <0..100>`, for example `stick_curve E4:17:D8:64:58:25 50`. `0` is straight and `100` is square. The curve gives finer control near the centre and keeps the full value at the edge. It suits a pad that sends its full value at about half its travel, such as an 8BitDo SN30 Pro on firmware 2.07. The curve applies when the pad connects.
+
 The optional file `/data/anypad/bind_user` holds `other` or a hexadecimal user id. It overrides the user that a new pad is bound to.
+
+### The USB Bluetooth adapter
+
+AnyPad needs a TP-Link UB500 (USB id `2357:0604`, Realtek RTL8761BU chip). It is the only adapter in the list; another one takes a line in `src/bt_pick.c`, and a Realtek chip other than the RTL8761BU also needs changes in `src/rtl_fw.c`.
+
+1. Plug the adapter into a USB port of the console.
+2. Get the chip's firmware from [linux-firmware, `rtl_bt/`](https://gitlab.com/kernel-firmware/linux-firmware/-/tree/main/rtl_bt): `rtl8761bu_fw.bin` (required) and `rtl8761bu_config.bin` (optional). AnyPad does not include these files.
+3. Copy them to `/data/anypad/firmware/` on the console, for example over FTP. AnyPad creates the folder when it starts.
+4. Run AnyPad, or press **Retry Bluetooth** on the page if it is already running.
+
+What to expect:
+
+- **No adapter or no firmware file:** AnyPad says so in a notification, on the page and in the log. It never falls back to the console's chip.
+- **Adapter unplugged:** the pads disconnect. If the adapter had worked for a minute, AnyPad looks for it for about 15 s. After that, plug it in and press **Retry Bluetooth**.
+- **Pads paired with the console's chip by an earlier version:** pair them once more. A pairing belongs to one Bluetooth controller; `pads.db` keeps the old ones.
+- **DualSense and DualShock 4 of the system:** they stay on the console's own Bluetooth. The "Connect DualSense" button is gone, since AnyPad has nothing to release.
+
+The parent's sections below still describe the shared chip. Three things there do not apply to this fork: sharing the chip with the system, the warning about switching off the DualSense, and pairing the controllers again on each start.
+
+### Why not the console's own Bluetooth chip
+
+The console shares its Bluetooth chip with the system, and each USB packet goes
+to one reader only. On firmware 11.20, AnyPad 0.9.20 ran 60 s with every chip
+write off (`hci_mask=0`, `hci_ssp=0`, `hci_scan=0`, `hci_le=0`; 0.9.21 no longer
+reads these keys). Reading alone did the damage: it took 3049 ACL packets of the
+system's link and a Sony pad's connection request. After it stopped, a DualShock
+4 would not reconnect until a console restart.
+
+The system's own devices do not help. `/dev/bt` takes management ioctls only
+(inquiry, connect, disconnect, PIN reply), and the console has no Bluetooth
+socket family (`socket(AF_BLUETOOTH)` gives `EAFNOSUPPORT`). HearBridge-PS5,
+BlueV and BlueBird use a dedicated USB adapter too.
 
 ### Known limits
 
+- Only one adapter model is supported, and it is not tested on a console yet.
 - An Xbox controller cannot be switched off over Bluetooth. After a disconnect it blinks until it times out.
+- An 8BitDo SN30 Pro in Switch mode freezes when it reconnects by itself. Use its Android mode (**B + Start**), which reconnects well. A button map for that mode goes in `/data/anypad/maps/2DC8_6101.map` (see `maps/EXAMPLE.map`).
 - The translated READMEs still describe the parent project only.
 
 ---
@@ -121,7 +164,8 @@ If you make your own version of AnyPad, or you include it (or a part of it) in a
 | `src/le.c` | Bluetooth LE: scanning, pairing with Secure Connections and identity exchange, HID over GATT |
 | `src/profiles.c` | One profile per family of controllers: ids, how to read its reports, wake-up sequence, rumble and lights |
 | `src/generic.c`, `maps/` | Any other HID gamepad, read through its own descriptor and an optional mapping file |
-| `src/hci_usb.c`, `src/usb_desc.c`, `src/evstream.c` | The HCI over USB with the console's Bluetooth chip, which is shared with the system |
+| `src/hci_usb.c`, `src/usb_desc.c`, `src/evstream.c` | The HCI over USB with the dedicated Bluetooth adapter |
+| `src/bt_pick.c`, `src/rtl_fw.c` | Which USB devices may be used, and the firmware of the Realtek adapter |
 | `src/ps5_vpad.c` | Creates the virtual DualSense and feeds it |
 | `src/web.c`, `web/index.html` | The page and its API |
 | `src/ps5_main.c` | The main loop of the payload |
@@ -358,7 +402,8 @@ Si haces tu propia versión de AnyPad, o la incluyes (o una parte) en un emulado
 | `src/le.c` | Bluetooth LE: búsqueda, emparejado con Secure Connections e intercambio de identidad, HID sobre GATT |
 | `src/profiles.c` | Un perfil por familia de mandos: ids, cómo leer sus informes, secuencia de despertar, vibración y luces |
 | `src/generic.c`, `maps/` | Cualquier otro mando HID, leído con su propio descriptor y un archivo de mapeo opcional |
-| `src/hci_usb.c`, `src/usb_desc.c`, `src/evstream.c` | El HCI por USB con el chip Bluetooth de la consola, que se comparte con el sistema |
+| `src/hci_usb.c`, `src/usb_desc.c`, `src/evstream.c` | El HCI por USB con el adaptador Bluetooth dedicado |
+| `src/bt_pick.c`, `src/rtl_fw.c` | Qué dispositivos USB se pueden usar, y el firmware del adaptador Realtek |
 | `src/ps5_vpad.c` | Crea el DualSense virtual y lo alimenta |
 | `src/web.c`, `web/index.html` | La página y su API |
 | `src/ps5_main.c` | El bucle principal del payload |

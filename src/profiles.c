@@ -395,15 +395,32 @@ typedef struct {
     int16_t off[4];                 /* resting offset of lx, ly, rx, ry */
     int32_t sum[4];
     int16_t lo[4], hi[4];
+    int16_t reach[4][2];            /* travel seen from centre: [axis][0 below, 1 above] */
+    int16_t reach_logged[4][2];     /* the reach last written to the log */
 } switch_ctx;
 
 /* Stick travel from centre the raw values usually reach; factory
  * calibration (SPI flash) is not read yet. */
 #define SWITCH_STICK_RANGE 1600
 
-static uint8_t switch_axis(int v, int invert)
+/* Each direction of each axis is scaled by the travel it has shown, at least
+ * SWITCH_STICK_RANGE: pads whose sticks travel further (8BitDo N30 Pro) reached
+ * the edge of the scale halfway, and the rest of the travel was lost. Once a
+ * direction has been pushed to its end, that end is the full value. */
+static uint8_t switch_axis(switch_ctx *c, int i, int v, int invert)
 {
-    int s = (v - 2048) * 127 / SWITCH_STICK_RANGE;
+    int d = v - 2048, side = d > 0, a = d > 0 ? d : -d, range, s;
+
+    if (a > c->reach[i][side]) c->reach[i][side] = (int16_t)(a > 2047 ? 2047 : a);
+    if (c->reach[i][side] - c->reach_logged[i][side] >= 100) {     /* to see the travel of a new pad */
+        static const char *const nm[4] = { "lx", "ly", "rx", "ry" };
+        c->reach_logged[i][side] = c->reach[i][side];
+        log_line("switch pad: %s %s reaches %d raw units from centre (full value at %d)", nm[i],
+                 side ? "+" : "-", c->reach[i][side],
+                 c->reach[i][side] > SWITCH_STICK_RANGE ? c->reach[i][side] : SWITCH_STICK_RANGE);
+    }
+    range = c->reach[i][side] > SWITCH_STICK_RANGE ? c->reach[i][side] : SWITCH_STICK_RANGE;
+    s = d * 127 / range;
 
     if (invert) s = -s;
     s += 128;
@@ -437,10 +454,10 @@ static void switch_sticks(switch_ctx *c, const uint8_t *l, const uint8_t *r, pad
             log_line("switch pad: stick rest offsets %d %d %d %d", c->off[0], c->off[1], c->off[2], c->off[3]);
         }
     }
-    st->lx = switch_axis(raw[0] - c->off[0], 0);
-    st->ly = switch_axis(raw[1] - c->off[1], 1);    /* up is positive */
-    st->rx = switch_axis(raw[2] - c->off[2], 0);
-    st->ry = switch_axis(raw[3] - c->off[3], 1);
+    st->lx = switch_axis(c, 0, raw[0] - c->off[0], 0);
+    st->ly = switch_axis(c, 1, raw[1] - c->off[1], 1);    /* up is positive */
+    st->rx = switch_axis(c, 2, raw[2] - c->off[2], 0);
+    st->ry = switch_axis(c, 3, raw[3] - c->off[3], 1);
 }
 
 static int switch_parse(void *ctx, const uint8_t *r, int n, pad_state *st)

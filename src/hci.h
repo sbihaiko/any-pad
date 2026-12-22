@@ -1,7 +1,7 @@
 /* The HCI transport: commands out, events and ACL packets in.
  *
  * The host stack only sees these operations, so the same code runs on the
- * console (hci_usb.c, the PS5's Bluetooth chip) and in the tests (a
+ * console (hci_usb.c, a USB Bluetooth adapter) and in the tests (a
  * simulated controller and pad).
  */
 #ifndef PH_HCI_H
@@ -45,6 +45,13 @@ typedef struct hci_ops {
     /* Optional: the chip's USB vendor id (0x0E8D MediaTek, 0x1286
      * Marvell/NXP), 0 if not known. NULL: not known. */
     int  (*chip_vendor)(void *ctx);
+    /* Optional: during the next yield, also stop taking ACL data (1) or not
+     * (0), so that a link the system is setting up loses none of its data. */
+    void (*yield_acl)(void *ctx, int on);
+    /* Optional: 1 if nobody else uses the controller, so its settings are
+     * ours to change and every event reaches us. 0 or NULL: shared with the
+     * system. */
+    int  (*dedicated)(void *ctx);
 } hci_ops;
 
 typedef struct {

@@ -1,10 +1,14 @@
 /* Bluetooth HID host for game controllers, on a controller shared with the
- * console's own driver.
+ * console's own driver or on one of its own (hci_ops.dedicated).
  *
  * Runs on one thread: host_poll() pumps the transport, dispatches what
  * arrived and advances every link's state machine. Every step that needs a
- * reply is retried or timed out, since a few packets go to the system's
- * driver instead of here.
+ * reply is retried or timed out, since on a shared controller a few packets
+ * go to the system's driver instead of here.
+ *
+ * On a dedicated controller the host resets and sets up everything, answers
+ * every incoming call itself (paired pads are taken, others turned down
+ * unless a pairing window is open), and never pauses for the system.
  *
  *   pairing:    host_pair() searches for a pad in pairing mode, connects,
  *               pairs, reads its vendor/product id over SDP and opens the
@@ -36,7 +40,8 @@ typedef struct {
 } host_events;
 
 /* Prepares the controller and loads the paired pads from db_path. Returns
- * NULL if the controller does not answer. */
+ * NULL if the controller does not answer. On a dedicated controller only the
+ * pads paired with that very adapter are loaded; the store keeps the others. */
 host_t *host_open(hci_t hci, const char *db_path, const host_events *ev);
 void    host_close(host_t *h);
 
@@ -52,7 +57,12 @@ int  host_set_output(host_t *h, int slot, const pad_output *out);
 int  host_connected(const host_t *h, int slot);
 int  host_paired_count(const host_t *h);
 
-/* The controller went away (rest mode): close and open again. */
+/* Inside on_disconnect: 1 if the pad was not switched off but is calling again
+ * (its old link had died unheard), so it is back in a moment. */
+int  host_pad_returning(const host_t *h);
+
+/* The controller went away (rest mode, unplugged) or, a dedicated one,
+ * reported a hardware error: close and open again. */
 int  host_transport_lost(const host_t *h);
 
 /* ---- for the web page ---- */

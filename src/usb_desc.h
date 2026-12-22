@@ -36,4 +36,21 @@ int usb_find_hci_functions(const uint8_t *cfg, int len, hci_function *out);
  * (Marvell/NXP) keep the first OUT, as programs that work on them do. */
 uint8_t usb_spare_acl_out(const hci_function *f);
 
+/* The ACL packets of the bulk IN endpoint, put back together. A read holds one
+ * or more whole packets, or a part of one when the read filled up before the
+ * packet's end. */
+#define ACLSTREAM_MAX 1100
+
+typedef struct {
+    uint8_t buf[ACLSTREAM_MAX];
+    int len;
+    unsigned dropped;               /* pieces given up on: they were no whole packet */
+} aclstream;
+
+/* Feeds one read; calls emit for every packet it completes. ended: the read
+ * finished on a short USB packet, which is also the end of an ACL packet, so
+ * what is left over is not the start of one and is dropped. */
+void aclstream_feed(aclstream *s, const uint8_t *p, int n, int ended,
+                    void (*emit)(void *ctx, const uint8_t *pkt, int len), void *ctx);
+
 #endif

@@ -69,3 +69,31 @@ uint8_t usb_spare_acl_out(const hci_function *f)
         if (!(f->other[i] & 0x80) && (f->other[i] & 0x0F) == (f->ep_acl_in & 0x0F)) return f->other[i];
     return 0;
 }
+
+void aclstream_feed(aclstream *s, const uint8_t *p, int n, int ended,
+                    void (*emit)(void *ctx, const uint8_t *pkt, int len), void *ctx)
+{
+    while (n > 0) {
+        int need = 4, take;
+
+        if (s->len >= 4) need = 4 + (s->buf[2] | s->buf[3] << 8);
+        if (need > ACLSTREAM_MAX) {         /* no packet is this long: lost our place */
+            s->len = 0;
+            s->dropped++;
+            return;
+        }
+        take = need - s->len < n ? need - s->len : n;
+        memcpy(s->buf + s->len, p, (size_t)take);
+        s->len += take;
+        p += take;
+        n -= take;
+        if (s->len >= 4 && s->len == 4 + (s->buf[2] | s->buf[3] << 8)) {
+            emit(ctx, s->buf, s->len);
+            s->len = 0;
+        }
+    }
+    if (ended && s->len) {
+        s->len = 0;
+        s->dropped++;
+    }
+}

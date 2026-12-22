@@ -22,9 +22,12 @@
 #define OP_PIN_CODE_REPLY       0x040D
 #define OP_AUTH_REQUESTED       0x0411
 #define OP_SET_ENCRYPTION       0x0413
+#define OP_REJECT_SYNC_CONN     0x042A
 #define OP_IO_CAP_REPLY         0x042B
 #define OP_USER_CONFIRM_REPLY   0x042C
+#define OP_WRITE_LINK_POLICY    0x080F
 #define OP_SET_EVENT_MASK       0x0C01
+#define OP_RESET                0x0C03
 #define OP_WRITE_LOCAL_NAME     0x0C13
 #define OP_WRITE_SCAN_ENABLE    0x0C1A
 #define OP_READ_PAGE_SCAN_ACT   0x0C1B
@@ -32,6 +35,7 @@
 #define OP_WRITE_CLASS_OF_DEV   0x0C24
 #define OP_WRITE_INQUIRY_MODE   0x0C45
 #define OP_WRITE_SSP_MODE       0x0C56
+#define OP_WRITE_LE_HOST        0x0C6D
 #define OP_READ_BUFFER_SIZE     0x1005
 #define OP_READ_BD_ADDR         0x1009
 #define OP_READ_SCAN_ENABLE     0x0C19
@@ -111,10 +115,17 @@
  * after INFLIGHT_MS is taken as sent. */
 #define INFLIGHT_MAX      64
 #define INFLIGHT_MS       60
+#define INFLIGHT_OWN_MS 20000   /* dedicated controller: every report arrives; past the default link supervision
+                                 * timeout, a packet without one is on a link that is gone */
+
+#define KEY_TRIES          3    /* dedicated controller: links in a row that end on the stored key before it is dropped */
+
+#define ACCEPT_MAX         8    /* accepted calls whose Command Status has not come */
 
 #define DB_MAX            16
 #define DB_REC            64    /* one record in the store file */
 #define DB_MAGIC     "ANYPAD02"
+#define DB_HOST           56    /* in a record: the address of the dedicated adapter it was paired with */
 
 /* ---- state -------------------------------------------------------------- */
 
@@ -142,6 +153,7 @@ typedef struct {
     uint8_t le, addr_type;
     uint16_t ediv;
     uint8_t rand[8], irk[16], has_irk;
+    int key_fails;          /* links in a row that ended on this key; not stored */
 } db_rec;
 
 typedef struct {
@@ -208,6 +220,9 @@ typedef struct {
     int ssp_stage;                  /* pairing steps we answered: 1 key refused, 2 capabilities given, 3 confirmed */
     long t_ssp;                     /* when the last one was answered */
     long t_auth_ok, t_secure;
+    int called, accepted;           /* our call to it is out; its own call was accepted */
+    int key_sent;                   /* the stored key was given for this link */
+    int acl_out;                    /* packets sent and not reported yet */
 
     int ids_known;
     uint16_t vid, pid;
@@ -256,18 +271,25 @@ typedef struct {
 
 struct host {
     hci_t hci;
+    int dedicated;                  /* nobody else uses the controller */
     host_events ev;
     char db_path[256];
     char map_dir[256];
     char ban_path[256];             /* ban.txt: addresses the search must never look at */
     unsigned char ban[16][6];
     int n_ban;
+    unsigned char native[8][6];     /* pads the system holds (0x0b), left alone for this search */
+    int n_native;
     int discovery_blocked;          /* cannot safely remember another system pad */
     unsigned char collision_addr[6];
     int collision_blocked;          /* retry only on an explicit new search */
     unsigned bad_inquiry;           /* malformed discovery events rejected */
     db_rec db[DB_MAX];
     int ndb;
+    /* Records of pads paired with another controller: a link key belongs to
+     * the pair (pad, controller), so they are kept in the store, not used. */
+    unsigned char other[DB_MAX][DB_REC];
+    int nother;
 
     link_t links[HOST_MAX_PADS];
     unsigned char sig_id;
@@ -299,6 +321,7 @@ struct host {
 
     long pair_until;
     long purge_at;                  /* when stale links were last cleared */
+    long full_log_at;               /* when "no buffer free" was last logged */
     long yield_at;                  /* when events were last left to the system */
     int inquiring;
     unsigned char defer_rec[14];    /* a pad found whose extended answer came empty (cut short) */
@@ -310,6 +333,9 @@ struct host {
     long pair_wait_until;           /* when that pause ends */
     long search_started;            /* when the current search really began (to time how long finding a pad takes) */
     long inq_started;               /* when the inquiry in progress began, for the watchdog */
+    unsigned char accept_addr[ACCEPT_MAX][6];   /* dedicated: accepted calls without their status yet, oldest first */
+    int n_accept;
+    int returning;          /* the link being freed is replaced by a new call of its pad */
     int dead;               /* the transport is gone */
     int diag_done;          /* the transport's self-report was logged */
     int scan_orig, scan_set; /* page scan as found, and as we set it (-1: untouched) */
@@ -319,6 +345,13 @@ struct host {
     int ps_lightened;        /* times it was lightened in this run */
     int round_heard;         /* devices heard in the inquiry in progress */
     int mask_set;            /* our event mask is on the controller */
+    int setup_done;          /* setup() finished: the pause for the system may start */
+    int closing;             /* restore() running: no pause; dedicated: closing, calls are turned down */
+    /* The system's traffic read here and dropped, counted for the log. */
+    long fg_ev[256];
+    long fg_acl;
+    unsigned fg_handles;     /* bit n: handle n (0..31) seen */
+    long fg_sum_logged, fg_log_at;
     unsigned ps_set_iv, ps_set_win; /* the light page scan we wrote */
     long ps_restore_at;      /* putting it back failed: try again then */
     int reads_now;           /* event reads the transport keeps now */
@@ -342,6 +375,9 @@ typedef struct {
     int trace;                  /* write every HCI event and command to the log */
     int idle_reads;             /* event reads kept while not pairing (all: 40) */
     int ev_len;                 /* bytes asked of each event read (16: one packet, as always) */
+    /* What setup() writes to the shared chip (settings.txt hci_*; 1 = as always).
+     * For finding which of them keeps the system's own pads from connecting. */
+    int hci_mask, hci_ssp, hci_scan, hci_le;
 } tune_t;
 extern tune_t g_tune;
 
@@ -364,6 +400,9 @@ db_rec *db_find(host_t *h, const unsigned char *addr);
 db_rec *db_put(host_t *h, const unsigned char *addr);
 void db_save(host_t *h);
 void db_forget(host_t *h, const unsigned char *addr);
+void key_failed(host_t *h, link_t *l, int reason);
+void key_worked(host_t *h, link_t *l);
+void drop_unowned(host_t *h, unsigned handle);
 
 /* le.c */
 void le_setup(host_t *h);

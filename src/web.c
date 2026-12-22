@@ -179,7 +179,7 @@ static void api_state(web_t *w, int fd)
 
     {
         static const char *const bt[] = { "trying", "ok", "failed" };
-        char reason[200], combo[100];
+        char reason[WEB_REASON_MAX], combo[100];
         uint32_t pb = 0;
         int perr = 0, readable = w->cfg.physical ? w->cfg.physical(&pb, &perr) : 0;
         int st = *w->cfg.bt_state;

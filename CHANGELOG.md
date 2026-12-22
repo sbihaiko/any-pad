@@ -5,6 +5,92 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings AnyPad-PS5-*.elf | grep anypad-version`).
 
+## 0.9.23-beta (21 December 2026 / 21 diciembre 2026)
+
+The page shows an 8BitDo 64 in D mode (`2dc8:3019`, Bluetooth LE) by its name. It works with the default mapping: the C buttons are the right stick. How the pad is read does not change.
+
+La página muestra el 8BitDo 64 en modo D (`2dc8:3019`, Bluetooth LE) por su nombre. Funciona con el mapa por defecto: los botones C son el stick derecho. La lectura del mando no cambia.
+
+## 0.9.22-beta (21 December 2026 / 21 diciembre 2026)
+
+The page shows an 8BitDo SN30 Pro in Android mode (`2dc8:6101`) by its name instead of "Generic HID". How the pad is read does not change.
+
+La página muestra el 8BitDo SN30 Pro en modo Android (`2dc8:6101`) por su nombre en lugar de "Generic HID". La lectura del mando no cambia.
+
+## 0.9.21-beta (21 December 2026 / 21 diciembre 2026)
+
+**Not tested on a console yet**: tested only on a computer, against simulators.
+
+AnyPad now runs on a dedicated USB Bluetooth adapter, the TP-Link UB500 (2357:0604, Realtek RTL8761BU). The console's own chip is never opened, read or written, so the system's DualSense and DS4 should no longer be affected. There is no fallback to it.
+
+- The adapter is found by its USB id each time, so its `/dev/ugen` node may change.
+- Its firmware is loaded from `/data/anypad/firmware/` (`rtl8761bu_fw.bin`, and `rtl8761bu_config.bin` if present). The files are not included: see the README.
+- No adapter, no firmware file, a failed load: each has its own message in the notification, on the page and in the log. Retry on the page tries again.
+- Adapter unplugged: noticed at once. If it had worked for a minute, AnyPad looks for it again for about 15 s; otherwise it waits for Retry.
+- With a controller of its own, AnyPad resets it, answers every incoming call and never pauses for the system. An unknown controller is turned down unless you are pairing.
+- Pairings belong to one adapter: pads paired with the console's chip must be paired once more. A stored key that no longer works is forgotten; a lost radio link never counts against it.
+- The adapter reports a hardware error: AnyPad drops its pads and starts the adapter again, as when it is unplugged.
+- A pad that calls again over a link that had died unheard no longer signs its user out.
+- Removed: the "Connect DualSense" button and `POST /api/dualsense` (nothing to release), the `hci_*` keys in `settings.txt`, and the page's advice not to switch off the DualSense and that pairings last only while AnyPad runs.
+- Fix: stopping AnyPad used the page's memory after freeing it.
+- Tests: `make -j6 test` runs them at the same time; `test_web` takes 3 s instead of 117 s. New: `test_bt_pick`, `test_rtl_fw`, `test_main`.
+
+**Sin probar todavía en una consola**: probada solo en un ordenador, con simuladores.
+
+AnyPad funciona ahora con un adaptador Bluetooth USB dedicado, el TP-Link UB500 (2357:0604, Realtek RTL8761BU). El chip de la propia consola nunca se abre, se lee ni se escribe, así que el DualSense y el DS4 del sistema ya no deberían verse afectados. No hay vuelta atrás a ese chip.
+
+- El adaptador se busca cada vez por su id USB, así que su nodo `/dev/ugen` puede cambiar.
+- Su firmware se carga desde `/data/anypad/firmware/` (`rtl8761bu_fw.bin`, y `rtl8761bu_config.bin` si está). Los archivos no se incluyen: ver el README.
+- Sin adaptador, sin archivo de firmware o con una carga fallida: cada caso tiene su mensaje en la notificación, en la página y en el registro. Reintentar, en la página, lo prueba de nuevo.
+- Adaptador desconectado: se detecta enseguida. Si llevaba un minuto funcionando, AnyPad lo busca de nuevo unos 15 s; si no, espera a Reintentar.
+- Con un controlador propio, AnyPad lo reinicia, contesta a todas las llamadas y nunca hace pausas para el sistema. Un mando desconocido se rechaza salvo que estés emparejando.
+- Los emparejados pertenecen a un adaptador: los mandos emparejados con el chip de la consola se emparejan una vez más. Una clave guardada que ya no funciona se olvida; perder la señal de radio nunca cuenta en su contra.
+- El adaptador avisa de un error de hardware: AnyPad suelta sus mandos y vuelve a iniciar el adaptador, como al desconectarlo.
+- Un mando que vuelve a llamar sobre un enlace que se cortó sin aviso ya no cierra la sesión de su usuario.
+- Se quitan el botón "Conectar DualSense" y `POST /api/dualsense` (no hay nada que soltar), las claves `hci_*` de `settings.txt`, y los avisos de la página de no apagar el DualSense y de que los emparejados solo duran mientras AnyPad está en marcha.
+- Corrección: al parar, AnyPad usaba la memoria de la página después de liberarla.
+- Pruebas: `make -j6 test` las ejecuta a la vez; `test_web` tarda 3 s en lugar de 117 s. Nuevas: `test_bt_pick`, `test_rtl_fw`, `test_main`.
+
+## 0.9.20-beta (19 December 2026 / 19 diciembre 2026)
+
+Diagnostics for the system's own pads (DualSense, DS4) that stop connecting once AnyPad has run, until a console restart. `settings.txt` keys `hci_mask`, `hci_ssp`, `hci_scan`, `hci_le` (1 by default, as always; 0 skips that write to the shared chip in setup), to find which write is to blame. The log counts the system's traffic that AnyPad reads and drops (ACL packets, completed-packet credits, connection and disconnection events, handles). The pause for the system no longer starts during setup or while closing: it cancelled AnyPad's own reads (the "57 reads ended with USB status 5").
+
+Result (19 December 2026, firmware 11.20): with all four keys at `0`, 60 s of run took 3049 ACL packets of the system's link and a Sony pad's connection request. A DualShock 4 did not reconnect until a console restart. Reading the shared chip alone is the cause, so AnyPad is out of the autoload and the next path is an external USB Bluetooth adapter.
+
+Resultado (19 de diciembre de 2026, firmware 11.20): con las cuatro claves en `0`, 60 s de ejecución tomaron 3049 paquetes ACL del enlace del sistema y una solicitud de conexión de un mando Sony. Un DualShock 4 no se reconectó hasta reiniciar la consola. La causa es solo la lectura del chip compartido; AnyPad sale del autoload y el próximo camino es un adaptador Bluetooth USB externo.
+
+Diagnóstico para los mandos del propio sistema (DualSense, DS4) que dejan de conectarse tras ejecutar AnyPad, hasta reiniciar la consola. Claves `hci_mask`, `hci_ssp`, `hci_scan`, `hci_le` en `settings.txt` (1 por defecto; 0 omite esa escritura en el chip compartido). El registro cuenta el tráfico del sistema que AnyPad lee y descarta. La pausa para el sistema ya no empieza durante la preparación ni al cerrar.
+
+## 0.9.19-beta (19 December 2026 / 19 diciembre 2026)
+
+The 0.9.18 rejection is gone: a DualSense turned down did not call again. Instead, when an unknown pad calls and no pad of AnyPad is in use, the pause for the system also leaves the ACL data, so the link the system sets up loses none of it. Stopping AnyPad during a pause now ends the pause first, so the page scan and the event mask are put back. New button on the page, "Connect DualSense" (`POST /api/dualsense`): AnyPad lets go of the Bluetooth chip entirely for 2 minutes, then takes it back by itself; its pads disconnect without signing anybody out.
+
+Se quita el rechazo de 0.9.18: un DualSense rechazado no volvía a llamar. En su lugar, cuando llama un mando desconocido y ningún mando de AnyPad está en uso, la pausa para el sistema deja también los datos ACL. Parar AnyPad durante una pausa la termina antes, para devolver el page scan y la máscara de eventos. Nuevo botón en la página, "Conectar DualSense" (`POST /api/dualsense`): AnyPad suelta el chip Bluetooth por completo durante 2 minutos y luego lo retoma solo; sus mandos se desconectan sin cerrar la sesión de nadie.
+
+## 0.9.17-beta (19 December 2026 / 19 diciembre 2026)
+
+A response curve for the sticks of one pad, chosen by its Bluetooth address: `stick_curve <address> <0..100>` in `/data/anypad/settings.txt` (0 straight, 100 square). Some pads (an 8BitDo SN30 Pro on firmware 2.07) send their full value at about half their travel; the curve gives finer control near the centre and keeps the full value where the pad reaches it. Also: a log line with the raw travel of each stick direction on Switch-mode pads.
+
+Una curva de respuesta para los sticks de un mando, elegido por su dirección Bluetooth: `stick_curve <dirección> <0..100>` en `/data/anypad/settings.txt` (0 recta, 100 cuadrada). Algunos mandos (un 8BitDo SN30 Pro con firmware 2.07) envían su valor máximo a mitad de recorrido; la curva da un control más fino cerca del centro y mantiene el máximo donde el mando lo alcanza. Además: una línea de registro con el recorrido bruto de cada dirección de stick en mandos en modo Switch.
+
+## 0.9.16-beta (19 December 2026 / 19 diciembre 2026)
+
+Fix: a ready pad that opened its HID channels again (an 8BitDo N30 Pro in Switch mode did it 18 s after reconnecting) froze: it waited for its wake-up sequence, which was only sent once. The sequence is now sent again when a ready pad opens its interrupt channel again.
+
+Corrección: un mando listo que volvía a abrir sus canales HID (un 8BitDo N30 Pro en modo Switch lo hizo 18 s después de reconectar) se quedaba congelado: esperaba su secuencia de arranque, que solo se enviaba una vez. Ahora la secuencia se envía de nuevo cuando un mando listo vuelve a abrir su canal de interrupción.
+
+## 0.9.15-beta (19 December 2026 / 19 diciembre 2026)
+
+Fix: on Switch-mode pads whose sticks travel further than a Pro Controller's (8BitDo N30 Pro), the sticks reached their full value at about half their travel. Each direction of each stick is now scaled by the travel it has shown (at least the usual 1600 raw units): once pushed to its end, that end is the full value.
+
+Corrección: en mandos en modo Switch cuyos sticks recorren más que los de un Pro Controller (8BitDo N30 Pro), los sticks llegaban al valor máximo a mitad de recorrido. Ahora cada dirección de cada stick se escala por el recorrido que ha mostrado (al menos las 1600 unidades habituales): tras llevarla hasta el final una vez, ese final es el valor máximo.
+
+## 0.9.14-beta (19 December 2026 / 19 diciembre 2026)
+
+Pads the system holds are left to it. When a pad found in a search answers `0x0b` (the Bluetooth controller already has a link to it, and not ours), the system connected it natively, such as an 8BitDo pad in DualShock 4 mode. AnyPad PS5 logs `already connected to the system (native pad)` and does not call it again in that search, instead of calling it on every answer until the search ends. The next search tries it again, as it may come back in another mode.
+
+Los mandos que tiene el sistema se le dejan. Cuando un mando encontrado en una búsqueda responde `0x0b` (el controlador Bluetooth ya tiene un enlace con él, y no es nuestro), el sistema lo conectó de forma nativa, como un mando 8BitDo en modo DualShock 4. AnyPad PS5 escribe `already connected to the system (native pad)` y no lo vuelve a llamar en esa búsqueda, en vez de llamarlo en cada respuesta hasta el final. La siguiente búsqueda lo intenta de nuevo, ya que puede volver en otro modo.
+
 ## 0.9.13-beta (19 December 2026 / 19 diciembre 2026)
 
 Paired pads are kept between runs and console restarts (`keep_pairs`, on by default). A paired pad switched on after a restart calls the console, and AnyPad PS5 takes it back without pairing again. The store is `/data/anypad/pads.db`; the page's Forget removes one pad. `keep_pairs=0` in `/data/anypad/settings.txt` brings back the parent's clean session per run.

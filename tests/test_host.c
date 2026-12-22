@@ -1,5 +1,6 @@
 /* End-to-end runs of the host stack against the simulated controller. */
 #include "sim.h"
+#include "sim_le.c"           /* the LE pad too, for the dedicated controller: its names are its own */
 #include "../src/crc32.h"
 #include "../src/host.h"
 #include "../src/util.h"
@@ -35,11 +36,15 @@ static void on_state(void *ud, int slot, const pad_state *st)
     s->last = *st;
 }
 
+static host_t *g_watch;                 /* asked, on a disconnect, whether the pad is coming back */
+static int g_returning;
+
 static void on_disconnect(void *ud, int slot)
 {
     seen *s = ud;
     (void)slot;
     s->disconnects++;
+    if (g_watch) g_returning += host_pad_returning(g_watch);
 }
 
 static const char *DB = "build/test_pads.db";
@@ -900,6 +905,7 @@ static void test_unknown_call_left_alone(void)
         CHECK(!sim_link_up(sim));
         CHECK(sim_rejects(sim) == 0);
         CHECK(sim_yields() - yields0 == 1);           /* stood aside for the system, but not while searching (round 1) */
+        if (round == 0) CHECK(sim_yield_acl() == 1);  /* no pad of ours in use: the ACL data is left too */
         run(h, 40000);                      /* the pause and after: not taken for a dead chip */
         CHECK(!host_transport_lost(h));
         host_close(h);
@@ -1310,8 +1316,554 @@ static void test_discovery_regressions(void)
     }
 }
 
+/* ---- a controller of the host's own ---------------------------------------- */
+
+static const unsigned char ADAPTER_A[6] = { 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6 };
+static const unsigned char ADAPTER_B[6] = { 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6 };
+static const unsigned char SIM_KEY[16] = { 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7,
+                                           0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF };
+
+static sim_pad ded_pad(sim_mode mode)
+{
+    static const unsigned char addr[6] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06 };
+    sim_pad pad;
+
+    memset(&pad, 0, sizeof pad);
+    pad.mode = mode;
+    memcpy(pad.addr, addr, 6);
+    pad.cod = 0x002508;
+    pad.vid = 0x054C;
+    pad.pid = 0x05C4;
+    pad.report_len = ds4_report(pad.report);
+    pad.needs_output = 1;
+    return pad;
+}
+
+/* Pairs the pad on `adapter` (NULL: the shared chip) and closes. */
+static void ded_pair(const unsigned char *adapter)
+{
+    sim_pad pad = ded_pad(SIM_WAIT_PAIRING);
+    sim_t *sim = sim_new(&pad);
+    seen s = {0};
+    host_t *h;
+
+    if (adapter) sim_dedicated(sim, adapter);
+    h = open_host(sim, &s);
+    CHECK(h != NULL);
+    if (h) {
+        CHECK(host_paired_count(h) == 0);
+        host_pair(h, 20);
+        run(h, 8000);
+        CHECK(s.connects == 1 && s.states > 0);
+        CHECK(host_paired_count(h) == 1);
+        host_close(h);
+    }
+    sim_free(sim);
+}
+
+/* A pad with the simulator's key calls the host on `adapter`. */
+static void ded_call(const unsigned char *adapter, int known)
+{
+    sim_pad pad = ded_pad(SIM_RECONNECT);
+    sim_t *sim = sim_new(&pad);
+    seen s = {0};
+    host_t *h;
+
+    if (adapter) sim_dedicated(sim, adapter);
+    sim_give_key(sim, SIM_KEY);
+    h = open_host(sim, &s);
+    CHECK(h != NULL);
+    if (h) {
+        CHECK(host_paired_count(h) == known);
+        sim_power_on(sim);
+        run(h, 8000);
+        CHECK(s.connects == known);
+        if (adapter && !known) CHECK(sim_rejects(sim) == 1 && sim_accepts(sim) == 0);
+        host_close(h);
+    }
+    sim_free(sim);
+}
+
+static void test_dedicated_setup(void)
+{
+    static const char *const knobs[] = { "hci_mask", "hci_ssp", "hci_scan", "hci_le" };
+    static const unsigned char mask[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };
+    sim_pad pad = ded_pad(SIM_RECONNECT);
+    sim_t *sim;
+    host_t *h;
+    seen s = {0};
+    unsigned iv, win, k;
+
+    printf("dedicated: a full setup after a reset, whatever the sharing settings; a reset on close\n");
+    unlink(DB);
+    sim = sim_new(&pad);
+    sim_dedicated(sim, ADAPTER_A);
+    sim_set_page_scan(sim, 0x029C, 0x014E);
+    for (k = 0; k < 4; k++) host_tune_set(NULL, knobs[k], 0);
+    h = open_host(sim, &s);
+    CHECK(h != NULL);
+    if (h) {
+        CHECK(sim_resets(sim) == 1);
+        CHECK(sim_scan(sim) == 0x02);
+        CHECK(sim_inquiry_mode(sim) == 2);
+        CHECK(memcmp(sim_event_mask(sim), mask, 8) == 0);
+        sim_get_page_scan(sim, &iv, &win);
+        CHECK(iv == 0x0800 && win == 0x0012);
+        CHECK(!host_tune_set(h, "mask_conn", 1));       /* every call must keep coming here */
+        CHECK(host_tune_set(h, "idle_reads", 0));       /* accepted, without effect here */
+        run(h, 3000);
+        CHECK(sim_event_reads(sim) == 40);
+        host_tune_set(h, "idle_reads", 40);
+        host_close(h);
+        CHECK(sim_resets(sim) == 2 && sim_scan(sim) == 0);
+    }
+    for (k = 0; k < 4; k++) host_tune_set(NULL, knobs[k], 1);
+    sim_free(sim);
+
+    /* The shared chip is never reset. */
+    sim = sim_new(&pad);
+    h = open_host(sim, &s);
+    CHECK(h != NULL);
+    host_close(h);
+    CHECK(sim_resets(sim) == 0);
+    sim_free(sim);
+
+    sim = sim_new(&pad);
+    sim_dedicated(sim, ADAPTER_A);
+    sim_go_deaf(sim);
+    CHECK(open_host(sim, &s) == NULL);
+    sim_free(sim);
+}
+
+/* A key belongs to the pad and the controller it was made with: each adapter
+ * only sees its own pads, and using one loses none of the others'. */
+static void test_dedicated_store(void)
+{
+    printf("dedicated: pairings belong to the adapter they were made with\n");
+    unlink(DB);
+    ded_pair(NULL);
+    ded_call(ADAPTER_A, 0);
+    ded_pair(ADAPTER_A);
+    ded_call(ADAPTER_A, 1);
+    ded_call(ADAPTER_B, 0);
+    ded_pair(ADAPTER_B);
+    ded_call(ADAPTER_B, 1);
+    ded_call(ADAPTER_A, 1);
+    ded_call(NULL, 1);
+}
+
+static void test_dedicated_unknown_calls(void)
+{
+    static const unsigned char phone[10] = { 0x60, 0xB0, 0xB8, 0xD8, 0x17, 0xE4, 0x0C, 0x02, 0x5A, 0x01 };
+    sim_pad pad = ded_pad(SIM_RECONNECT);
+    sim_t *sim;
+    host_t *h;
+    seen s = {0};
+    int yields = sim_yields();
+
+    printf("dedicated: unknown calls are turned down at once, with no pause; a gamepad's is taken while pairing\n");
+    unlink(DB);
+    sim = sim_new(&pad);
+    sim_dedicated(sim, ADAPTER_A);
+    h = open_host(sim, &s);
+    CHECK(h != NULL);
+    if (!h) { sim_free(sim); return; }
+    sim_power_on(sim);
+    run(h, 100);
+    CHECK(sim_rejects(sim) == 1 && sim_reject_reason(sim) == 0x0F);
+    CHECK(!sim_link_up(sim) && host_pause_left(h) == 0);
+    host_pair(h, 60);
+    CHECK(host_pair_wait_left(h) == 0);                 /* the search starts at once */
+    run(h, 100);
+    CHECK(sim_inquiries(sim) == 1);
+    sim_inject_event(sim, 0x04, phone, (int)sizeof phone);
+    run(h, 100);
+    CHECK(sim_rejects(sim) == 2 && sim_accepts(sim) == 0);
+    sim_power_on(sim);
+    run(h, 8000);
+    CHECK(sim_accepts(sim) == 1);
+    CHECK(s.connects == 1 && s.states > 0);
+    CHECK(sim_inquiry_during_setup(sim) == 0);
+    CHECK(host_paired_count(h) == 1);
+    CHECK(sim_yields() == yields);
+    host_close(h);
+    sim_free(sim);
+}
+
+/* A pad that no longer has the key: `reason` 0, its authentication fails;
+ * else it hangs up with that reason. `calls`: how many it takes to drop the
+ * key, 0: never. `twice`: the authentication ends with that reason too. */
+static void stale_case(int reason, int calls, int twice)
+{
+    static const unsigned char other[16] = { 1, 2, 3 };
+    sim_pad pad = ded_pad(SIM_RECONNECT);
+    sim_t *sim;
+    host_t *h;
+    seen s = {0};
+    int i;
+
+    unlink(DB);
+    ded_pair(ADAPTER_A);
+    pad.hangs_up = reason;
+    pad.hangs_up_twice = twice;
+    sim = sim_new(&pad);
+    sim_dedicated(sim, ADAPTER_A);
+    sim_give_key(sim, other);
+    h = open_host(sim, &s);
+    CHECK(h != NULL);
+    if (!h) { sim_free(sim); return; }
+    for (i = 1; i <= 6; i++) {
+        sim_power_on(sim);
+        run(h, 1000);
+        CHECK(!sim_link_up(sim));
+        CHECK(host_paired_count(h) == (!calls || i < calls));
+    }
+    CHECK(sim_accepts(sim) == (calls ? calls : 6));     /* then it is turned down */
+    CHECK(sim_rejects(sim) == (calls ? 6 - calls : 0));
+    CHECK(s.connects == 0);
+    if (calls) {                                        /* and pairs again cleanly */
+        host_pair(h, 30);
+        sim_power_on(sim);
+        run(h, 8000);
+        CHECK(s.connects == 1 && host_paired_count(h) == 1);
+    }
+    host_close(h);
+    sim_free(sim);
+}
+
+/* Failures count in a row: a link that takes the key starts the count again. */
+static void stale_reset(void)
+{
+    static const unsigned char other[16] = { 1, 2, 3 };
+    sim_pad pad = ded_pad(SIM_RECONNECT);
+    sim_t *sim;
+    host_t *h;
+    seen s = {0};
+    int i;
+
+    unlink(DB);
+    ded_pair(ADAPTER_A);
+    pad.hangs_up = 0x13;
+    sim = sim_new(&pad);
+    sim_dedicated(sim, ADAPTER_A);
+    h = open_host(sim, &s);
+    CHECK(h != NULL);
+    if (!h) { sim_free(sim); return; }
+    for (i = 1; i <= 6; i++) {          /* two bad, a good one, two bad, a good one */
+        sim_give_key(sim, i % 3 ? other : SIM_KEY);
+        sim_power_on(sim);
+        run(h, 8000);
+        CHECK(sim_link_up(sim) == (i % 3 == 0));
+        CHECK(host_paired_count(h) == 1);
+        sim_disconnect(sim);
+        run(h, 100);
+    }
+    CHECK(s.connects == 2 && s.disconnects == 2);
+    host_close(h);
+    sim_free(sim);
+}
+
+static void test_dedicated_stale_key(void)
+{
+    printf("dedicated: a key the pad no longer takes is dropped, and the pad pairs again\n");
+    stale_case(0, 1, 0);
+    stale_case(0x05, 1, 0);
+    stale_case(0x13, 3, 0);
+    stale_case(0x13, 3, 1);     /* one link counts once */
+    stale_case(0x08, 0, 1);
+    stale_case(0x15, 0, 0);        /* switched off: says nothing about the key */
+    stale_case(0x08, 0, 0);        /* nor does a lost radio link */
+    stale_case(0x22, 0, 0);
+    stale_case(0x3E, 0, 0);
+    stale_reset();
+}
+
+static void test_dedicated_links(void)
+{
+    static const unsigned char stray[11] = { 0, 0x99, 0, 9, 9, 9, 9, 9, 9, 1, 0 };
+    sim_pad pad = ded_pad(SIM_WAIT_PAIRING);
+    pad_output o = { 1, 2, 3, 4, 5, 1 };
+    unsigned char r[255];
+    sim_t *sim;
+    host_t *h;
+    seen s = {0};
+    int i, sent;
+
+    printf("dedicated: stray links closed, a call over a dead link taken, buffers counted, crossed calls\n");
+    unlink(DB);
+    sim = sim_new(&pad);
+    sim_dedicated(sim, ADAPTER_A);
+    h = open_host(sim, &s);
+    CHECK(h != NULL);
+    if (!h) { sim_free(sim); return; }
+    sim_inject_event(sim, 0x03, stray, (int)sizeof stray);
+    run(h, 100);
+    CHECK(sim_unowned(sim) == 1);
+    host_pair(h, 20);
+    run(h, 8000);
+    CHECK(s.connects == 1);
+    host_pair(h, 0);
+    /* Unreported packets are never taken as sent: at most the controller's 8. */
+    sim_hold_credits(sim, 1);
+    sent = sim_acl_sent(sim);
+    for (i = 0; i < 40; i++) { host_set_output(h, s.slot, &o); run(h, 100); }
+    CHECK(sim_acl_sent(sim) - sent == 8);
+    /* The link dies unheard; the pad's next call replaces it, buffers back. */
+    sim_hold_credits(sim, 0);
+    sim_vanish(sim);
+    g_watch = h;
+    g_returning = 0;
+    sim_power_on(sim);
+    run(h, 8000);
+    CHECK(s.disconnects == 1 && s.connects == 2);
+    CHECK(g_returning == 1);                            /* not switched off: on its way back */
+    CHECK(host_connected(h, s.slot));
+    sim_disconnect(sim);
+    run(h, 100);
+    CHECK(s.disconnects == 2 && g_returning == 1);      /* this one is */
+    g_watch = NULL;
+    host_close(h);
+    sim_free(sim);
+
+    /* The pad's own call reaches the host just after the host called it. */
+    unlink(DB);
+    memset(&s, 0, sizeof s);
+    pad = ded_pad(SIM_RECONNECT);
+    sim = sim_new(&pad);
+    sim_dedicated(sim, ADAPTER_A);
+    h = open_host(sim, &s);
+    CHECK(h != NULL);
+    if (!h) { sim_free(sim); return; }
+    host_pair(h, 20);
+    run(h, 100);
+    sim_pad_calls_pending(sim);
+    audit_result(r, &pad);
+    r[15] = 5; r[16] = 9; memcpy(r + 17, "Pad1", 4);
+    sim_inject_event(sim, 0x2f, r, 255);
+    sim_power_on(sim);
+    run(h, 8000);
+    CHECK(sim_create_requests(sim) == 1 && sim_accepts(sim) == 1 && sim_rejects(sim) == 0);
+    CHECK(s.connects == 1);
+    host_close(h);
+    sim_free(sim);
+}
+
+/* A dedicated host with the pad paired; `on`: and connected. */
+static host_t *ded_ready(sim_t **sim, seen *s, int on)
+{
+    sim_pad pad = ded_pad(SIM_RECONNECT);
+    host_t *h;
+
+    unlink(DB);
+    ded_pair(ADAPTER_A);
+    memset(s, 0, sizeof *s);
+    *sim = sim_new(&pad);
+    sim_dedicated(*sim, ADAPTER_A);
+    sim_give_key(*sim, SIM_KEY);
+    h = open_host(*sim, s);
+    CHECK(h != NULL);
+    if (h && on) {
+        sim_power_on(*sim);
+        run(h, 8000);
+        CHECK(s->connects == 1);
+    }
+    return h;
+}
+
+/* Two pads call at nearly the same time and one of the calls is gone before it
+ * is taken: only that pad's link is let go, whichever of the two it is. */
+static void test_dedicated_two_calls(void)
+{
+    static const unsigned char b_call[10] = { 9, 9, 9, 9, 9, 9, 0x08, 0x25, 0x00, 1 };
+    static const unsigned char b_up[11] = { 0, 0x99, 0, 9, 9, 9, 9, 9, 9, 1, 0 };
+    static const unsigned char ok[4] = { 0, 1, 0x09, 0x04 }, gone[4] = { 0x0C, 1, 0x09, 0x04 };
+    int which;
+
+    printf("dedicated: two calls at once, one of them gone: the other pad keeps its link\n");
+    for (which = 0; which < 2; which++) {
+        sim_t *sim;
+        seen s;
+        host_t *h = ded_ready(&sim, &s, 0);
+        if (!h) { sim_free(sim); return; }
+        host_pair(h, 60);               /* the other pad is not paired: taken to pair */
+        run(h, 50);
+        sim_hold_accepts(sim, 1);
+        sim_power_on(sim);
+        sim_inject_event(sim, 0x04, b_call, (int)sizeof b_call);
+        run(h, 50);
+        CHECK(sim_accepts(sim) == 2 && sim_rejects(sim) == 0);
+        sim_inject_event(sim, 0x0F, which ? gone : ok, 4);
+        sim_inject_event(sim, 0x0F, which ? ok : gone, 4);
+        run(h, 50);
+        if (which) {
+            sim_inject_event(sim, 0x03, b_up, (int)sizeof b_up);
+            run(h, 100);
+            CHECK(sim_unowned(sim) == 0);
+            sim_hold_accepts(sim, 0);   /* the link let go is nobody's */
+            run(h, 100);
+            CHECK(sim_disconnect_requests(sim) == 1);
+        } else {
+            sim_hold_accepts(sim, 0);
+            run(h, 8000);
+            CHECK(sim_disconnect_requests(sim) == 0 && s.connects == 1);
+            sim_inject_event(sim, 0x03, b_up, (int)sizeof b_up);
+            run(h, 100);
+            CHECK(sim_unowned(sim) == 1);
+        }
+        host_close(h);
+        sim_free(sim);
+    }
+}
+
+/* The controller's firmware fails: with it go its links and settings, and no
+ * other event says so. */
+static void test_dedicated_hardware_error(void)
+{
+    static const unsigned char code[1] = { 0x00 };
+    sim_pad pad = ded_pad(SIM_RECONNECT);
+    sim_t *sim;
+    host_t *h;
+    seen s;
+    long t;
+
+    printf("dedicated: a hardware error gives the controller up at once; on the shared chip it is ignored\n");
+    h = ded_ready(&sim, &s, 1);
+    if (h) {
+        CHECK(!host_transport_lost(h));
+        sim_inject_event(sim, 0x10, code, 1);
+        run(h, 10);
+        CHECK(host_transport_lost(h));
+        host_close(h);
+        CHECK(s.disconnects == 1);      /* its pads are let go */
+    }
+    sim_free(sim);
+
+    sim = sim_new(&pad);                /* during the setup */
+    sim_dedicated(sim, ADAPTER_A);
+    sim_inject_event(sim, 0x10, code, 1);
+    t = sim_now();
+    CHECK(open_host(sim, &s) == NULL);
+    CHECK(sim_now() - t < 100);
+    sim_free(sim);
+
+    sim = sim_new(&pad);
+    h = open_host(sim, &s);
+    CHECK(h != NULL);
+    sim_inject_event(sim, 0x10, code, 1);
+    if (h) run(h, 100);
+    CHECK(h && !host_transport_lost(h));
+    host_close(h);
+    sim_free(sim);
+}
+
+static void test_dedicated_refusals(void)
+{
+    static const unsigned char bad_enc[4] = { 0x25, 0x41, 0x00, 0 };
+    sim_t *sim;
+    host_t *h;
+    seen s;
+
+    printf("dedicated: a link whose encryption fails is closed; a call while closing is turned down\n");
+    h = ded_ready(&sim, &s, 1);
+    if (h) {
+        CHECK(sim_disconnect_requests(sim) == 0);
+        sim_inject_event(sim, 0x08, bad_enc, 4);
+        run(h, 100);
+        CHECK(sim_disconnect_requests(sim) == 1 && !sim_link_up(sim));
+        CHECK(s.disconnects == 1 && host_paired_count(h) == 1);
+        host_close(h);
+    }
+    sim_free(sim);
+
+    h = ded_ready(&sim, &s, 1);
+    if (h) {
+        sim_call_on_close(sim, 1);
+        host_close(h);
+        CHECK(sim_accepts(sim) == 1);   /* the first call only */
+        CHECK(sim_rejects(sim) == 1 && sim_reject_reason(sim) == 0x0D);
+    }
+    sim_free(sim);
+}
+
+/* An LE pad that lost its bond advertises again at once after each failure:
+ * without an end to it, it would be called for ever. */
+static void test_dedicated_le_stale(void)
+{
+    static const uint8_t addr[6] = { 0x51, 0x52, 0x53, 0x54, 0x55, 0xD6 };
+    static const uint8_t stray[19] = { 0x01, 0, 0x33, 0, 0, 0, 9, 9, 9, 9, 9, 9 };
+    static const int reasons[] = { 0, 0x3D, 0, 0x3E, 0x08 };    /* the last two: a lost radio link */
+    static const int calls[] = { 1, 3, 3, 0, 0 };               /* until the key is dropped */
+    unsigned k;
+
+    printf("dedicated: an LE pad that lost its bond is not called for ever, and pairs again; stray links closed\n");
+    for (k = 0; k < 5; k++) {
+        sim_le_pad pad;
+        sim_le_t *sim;
+        host_events ev = { on_connect, on_state, on_disconnect, NULL, NULL };
+        host_t *h;
+        seen s = {0};
+        long end;
+        int before;
+
+        unlink(DB);
+        memset(&pad, 0, sizeof pad);
+        memcpy(pad.addr, addr, 6);
+        pad.sc = 1;
+        pad.vid = 0x045E;
+        pad.pid = 0x0B13;
+        pad.map_len = 1;
+        pad.report_len = 16;
+        pad.rid_in = 1;
+        pad.rid_out = 3;
+        pad.mtu = 185;
+        pad.dedicated = 1;
+        pad.hangs_up = reasons[k];
+        if (k == 2) pad.enc_status = 0x3D;
+        sim = sim_le_new(&pad);
+        ev.ud = &s;
+        h = host_open(sim_le_hci(sim), DB, &ev);
+        CHECK(h != NULL);
+        if (!h) { sim_le_free(sim); return; }
+        sim_le_inject_event(sim, 0x3E, stray, (int)sizeof stray);
+        for (end = sim_le_now() + 100; sim_le_now() < end;) host_poll(h, 5);
+        CHECK(sim_le_unowned(sim) == 1);
+        host_pair(h, 30);
+        for (end = sim_le_now() + 8000; sim_le_now() < end;) host_poll(h, 5);
+        CHECK(s.connects == 1);
+        host_pair(h, 0);
+        sim_le_forget(sim);
+        before = sim_le_creates(sim);
+        sim_le_power_off(sim);
+        for (end = sim_le_now() + 200; sim_le_now() < end;) host_poll(h, 5);
+        sim_le_power_on(sim);
+        for (end = sim_le_now() + 20000; sim_le_now() < end;) host_poll(h, 5);
+        if (!calls[k]) {
+            CHECK(sim_le_creates(sim) - before > 3 && host_paired_count(h) == 1);
+            host_close(h);
+            sim_le_free(sim);
+            continue;
+        }
+        CHECK(sim_le_creates(sim) - before == calls[k]);
+        CHECK(host_paired_count(h) == 0);
+        host_pair(h, 30);
+        for (end = sim_le_now() + 8000; sim_le_now() < end;) host_poll(h, 5);
+        CHECK(s.connects == 2);
+        host_close(h);
+        sim_le_free(sim);
+    }
+}
+
 int main(void)
 {
+    test_dedicated_setup();
+    test_dedicated_store();
+    test_dedicated_unknown_calls();
+    test_dedicated_stale_key();
+    test_dedicated_links();
+    test_dedicated_two_calls();
+    test_dedicated_hardware_error();
+    test_dedicated_refusals();
+    test_dedicated_le_stale();
     test_discovery_regressions();
     test_sdp_parse();
     test_pairing(0);

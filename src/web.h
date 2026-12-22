@@ -14,6 +14,7 @@
 #include <stddef.h>
 
 #define WEB_PORT 8095
+#define WEB_REASON_MAX 400          /* the longest bt_reason shown, with its end */
 
 typedef struct web web_t;
 

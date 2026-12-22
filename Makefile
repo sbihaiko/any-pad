@@ -1,6 +1,6 @@
 # AnyPad PS5: Bluetooth game controllers on a jailbroken PS5.
 #
-#   make test                 builds and runs the tests on this machine
+#   make test                 builds and runs the tests on this machine (make -j6 test: at the same time)
 #   make ps5                  builds the payload (needs PS5_PAYLOAD_SDK)
 #   make send PS5_HOST=ip     sends it to the console's payload loader
 
@@ -58,6 +58,10 @@ $(BUILD)/test_vpad: src/ps5_vpad.c src/log.c src/util.c tests/test_vpad.c | $(BU
 $(BUILD)/test_config: src/config.c src/hotkey.c src/netinfo.c src/log.c src/util.c tests/test_config.c | $(BUILD)
 	cc $(HOST_CFLAGS) -o $@ $^
 
+# The sticks' response curve for one pad.
+$(BUILD)/test_stickcurve: src/stickcurve.c tests/test_stickcurve.c | $(BUILD)
+	cc $(HOST_CFLAGS) -o $@ $^
+
 # Which pad's user has signed out.
 $(BUILD)/test_userwatch: src/userwatch.c tests/test_userwatch.c | $(BUILD)
 	cc $(HOST_CFLAGS) -o $@ $^
@@ -78,20 +82,36 @@ $(BUILD)/test_launcher: src/launcher.c src/icon_data.c tests/test_launcher.c | $
 $(BUILD)/test_usb: src/usb_desc.c src/evstream.c tests/test_usb.c | $(BUILD)
 	cc $(HOST_CFLAGS) -o $@ $^
 
-test: $(BUILD)/test_hearbridge $(BUILD)/test_usb $(BUILD)/test_lock $(BUILD)/test_config $(BUILD)/test_vpad $(BUILD)/test_crypto $(BUILD)/test_profiles $(BUILD)/test_host $(BUILD)/test_le $(BUILD)/test_compat $(BUILD)/test_web $(BUILD)/test_launcher $(BUILD)/test_userwatch
-	./$(BUILD)/test_usb
-	./$(BUILD)/test_lock
-	./$(BUILD)/test_config
-	./$(BUILD)/test_vpad
-	./$(BUILD)/test_crypto
-	./$(BUILD)/test_profiles
-	./$(BUILD)/test_host
-	./$(BUILD)/test_le
-	./$(BUILD)/test_compat
-	./$(BUILD)/test_web
-	./$(BUILD)/test_launcher
-	./$(BUILD)/test_userwatch
-	./$(BUILD)/test_hearbridge
+# Firmware of the USB adapter: the file parser and the download, against a simulated chip.
+$(BUILD)/test_rtl_fw: src/rtl_fw.c src/log.c src/util.c tests/test_rtl_fw.c | $(BUILD)
+	cc $(HOST_CFLAGS) -o $@ $^
+
+# The payload's main loop, against stand-ins for the console, the adapter and
+# its firmware: no adapter, no firmware file, unplugging, the menu's Retry.
+$(BUILD)/test_main: $(CORE) src/config.c src/lock.c src/netinfo.c src/stickcurve.c src/userwatch.c tests/sim.c tests/test_main.c | $(BUILD)
+	cc $(HOST_CFLAGS) -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -o $@ $^
+
+# Which USB devices may be used for Bluetooth.
+$(BUILD)/test_bt_pick: src/bt_pick.c tests/test_bt_pick.c | $(BUILD)
+	cc $(HOST_CFLAGS) -o $@ $^
+
+TESTS := test_usb test_bt_pick test_rtl_fw test_main test_lock test_config test_vpad test_crypto \
+         test_profiles test_host test_le test_compat test_web test_launcher test_userwatch test_stickcurve test_hearbridge
+RUNS  := $(TESTS:%=run-%)
+
+# Each test runs in a folder of its own, since several write files of the same
+# name (build/ban.txt, build/test_pads.db): make -j6 test runs them at the same
+# time. What a test prints is shown in one piece when it ends.
+.PHONY: $(RUNS)
+test: $(RUNS)
+
+$(RUNS): run-%: $(BUILD)/%
+	@rm -rf $(BUILD)/run/$* && mkdir -p $(BUILD)/run/$*/build && ln -s $(CURDIR)/tests $(BUILD)/run/$*/tests
+	@cd $(BUILD)/run/$* && if $(CURDIR)/$< $(ARGS_$*) > out.txt 2>&1; then echo "== $*"; cat out.txt; \
+	else echo "== $*: FAILED"; cat out.txt; exit 1; fi
+
+# The real firmware files, if they are there.
+ARGS_test_rtl_fw = $(CURDIR)/$(BUILD)/firmware
 
 # Malformed input through every parser, under the sanitizers.
 SAN := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer

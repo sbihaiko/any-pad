@@ -30,7 +30,13 @@ const char *addr_str(const unsigned char *a)
 /* mask_conn is off by default: leaving Connection Request out is not proven
  * to hand the call to the system, and could keep a DualSense from reconnecting
  * (external audit, 9 Oct). It stays as a dialog-mode experiment. */
-tune_t g_tune = { 1, PS_PAIR_INTERVAL, PS_PAIR_WINDOW, 0, 8, 0, HOST_EV_READS, 16 };
+tune_t g_tune = { 1, PS_PAIR_INTERVAL, PS_PAIR_WINDOW, 0, 8, 0, HOST_EV_READS, 16, 1, 1, 1, 1 };
+
+static void fg_note_handle(host_t *h, unsigned handle)
+{
+    handle &= 0x0FFF;
+    if (handle < 32) h->fg_handles |= 1u << handle;
+}
 
 static void log_hex(const char *what, unsigned op, const unsigned char *p, int len)
 {
@@ -119,10 +125,27 @@ link_t *link_new(host_t *h, const unsigned char *addr)
     return NULL;
 }
 
+static void pool_done(acl_pool *p, int n);
+static acl_pool *pool_of(host_t *h, const link_t *l);
+
 void link_free(host_t *h, link_t *l)
 {
+    /* The controller drops a dead link's packets without reporting them. On a
+     * shared one they are written off by time (INFLIGHT_MS). */
+    if (h->dedicated && l->acl_out) pool_done(pool_of(h, l), l->acl_out);
     if (l->announced && h->ev.on_disconnect) h->ev.on_disconnect(h->ev.ud, slot_of(h, l));
     memset(l, 0, sizeof *l);
+}
+
+/* The pad calls again over a link that is still open here: that link is gone.
+ * The pad is coming back, which host_pad_returning() tells on_disconnect. */
+static void link_replaced(host_t *h, link_t *l)
+{
+    log_line("pad %s: calling again while its old link was still open here: that link is gone, taking the call",
+             addr_str(l->addr));
+    h->returning = 1;
+    link_free(h, l);
+    h->returning = 0;
 }
 
 void link_disconnect(host_t *h, link_t *l, const char *why)
@@ -155,7 +178,8 @@ db_rec *db_find(host_t *h, const unsigned char *addr)
 
 /* The store file: a magic string, then one fixed-size record per pad:
  *   addr 6, key 16, key type 1, vid 2, pid 2, le 1, addr type 1, ediv 2,
- *   rand 8, irk 16, has irk 1, padding */
+ *   rand 8, irk 16, has irk 1, dedicated adapter's address 6 (zero: paired
+ *   with the console's own chip), padding */
 void db_save(host_t *h)
 {
     char tmp[300];
@@ -187,8 +211,10 @@ void db_save(host_t *h)
         memcpy(r + 31, d->rand, 8);
         memcpy(r + 39, d->irk, 16);
         r[55] = d->has_irk;
+        if (h->dedicated) memcpy(r + DB_HOST, h->bdaddr, 6);
         fwrite(r, 1, sizeof r, f);
     }
+    for (i = 0; i < h->nother; i++) fwrite(h->other[i], 1, DB_REC, f);
     ok = fflush(f) == 0 && !ferror(f);
     if (fclose(f) != 0) ok = 0;
     if (!ok || rename(tmp, h->db_path) != 0) {
@@ -199,18 +225,26 @@ void db_save(host_t *h)
 
 static void db_load(host_t *h)
 {
+    static const unsigned char none[6];
+    const unsigned char *host = h->dedicated ? h->bdaddr : none;
     FILE *f = fopen(h->db_path, "rb");
     unsigned char r[DB_REC];
 
-    h->ndb = 0;
+    h->ndb = h->nother = 0;
     if (!f) return;
     if (fread(r, 1, 8, f) != 8 || memcmp(r, DB_MAGIC, 8) != 0) {
         log_line("store: %s is not a AnyPad PS5 store, ignored", h->db_path);
         fclose(f);
         return;
     }
-    while (h->ndb < DB_MAX && fread(r, 1, sizeof r, f) == sizeof r) {
-        db_rec *d = &h->db[h->ndb++];
+    while (fread(r, 1, sizeof r, f) == sizeof r) {
+        db_rec *d;
+        if (memcmp(r + DB_HOST, host, 6) != 0) {
+            if (h->nother < DB_MAX) memcpy(h->other[h->nother++], r, DB_REC);
+            continue;
+        }
+        if (h->ndb == DB_MAX) continue;
+        d = &h->db[h->ndb++];
         memcpy(d->addr, r, 6);
         memcpy(d->key, r + 6, 16);
         d->type = r[22];
@@ -225,6 +259,9 @@ static void db_load(host_t *h)
     }
     fclose(f);
     log_line("store: %d paired pad(s)", h->ndb);
+    if (h->nother)
+        log_line("store: %d pad(s) paired with another Bluetooth controller: their keys do not work on this one, "
+                 "pair them here once", h->nother);
 }
 
 db_rec *db_put(host_t *h, const unsigned char *addr)
@@ -254,11 +291,11 @@ void db_forget(host_t *h, const unsigned char *addr)
 
 /* ---- ACL out ---------------------------------------------------------------- */
 
-static void pool_expire(acl_pool *p)
+static void pool_expire(acl_pool *p, long after)
 {
     long now = now_ms();
 
-    while (p->count && now - p->inflight[p->head] > INFLIGHT_MS) {
+    while (p->count && now - p->inflight[p->head] > after) {
         p->head = (p->head + 1) % INFLIGHT_MAX;
         p->count--;
         if (p->credits < p->max) p->credits++;
@@ -296,9 +333,14 @@ int l2_send(host_t *h, link_t *l, unsigned cid, const unsigned char *d, int len)
         log_line("l2cap: %d-byte frame too large", len);
         return 0;
     }
-    pool_expire(pool);
+    pool_expire(pool, h->dedicated ? INFLIGHT_OWN_MS : INFLIGHT_MS);
     if (pool->credits <= 0) {
-        log_line("l2cap: no controller buffer free, frame dropped");
+        /* A dedicated controller's buffers can stay full for seconds, while a
+         * pad goes out of range: said once a second. */
+        if (!h->dedicated || now_ms() - h->full_log_at >= 1000) {
+            h->full_log_at = now_ms();
+            log_line("l2cap: no controller buffer free, frame dropped");
+        }
         return 0;
     }
     /* Start of a frame: auto-flushable on Classic, non-flushable on LE. */
@@ -309,6 +351,7 @@ int l2_send(host_t *h, link_t *l, unsigned cid, const unsigned char *d, int len)
     memcpy(pkt + 8, d, (size_t)len);
     if (!h->hci.ops->acl_send(h->hci.ctx, pkt, 8 + len)) return 0;
 
+    l->acl_out++;
     pool->credits--;
     if (pool->count == INFLIGHT_MAX) {
         pool->head = (pool->head + 1) % INFLIGHT_MAX;
@@ -468,6 +511,18 @@ static void on_signaling(host_t *h, link_t *l, const unsigned char *d, int len)
             sig_send(h, l, SIG_CONN_RSP, id, r, 8);
             chan_send_cfg(h, l, ch);
             log_line("pad %s: accepted channel %#x", addr_str(l->addr), ch->psm);
+            /* A ready pad that opens its interrupt channel again has started
+             * over (an 8BitDo N30 Pro did it 18 s after reconnecting and then
+             * sent nothing): its wake-up sequence is sent again, once the
+             * channel is configured. */
+            if (l->ready && ch->psm == 0x13 && l->prof && l->prof->init_report) {
+                l->full = 0;
+                l->init_done = 0;
+                l->init_step = 0;
+                l->init_rounds = 0;
+                l->t_init = now_ms() + 300;
+                log_line("pad %s: opened its channels again; its wake-up sequence is sent again", addr_str(l->addr));
+            }
             break;
 
         case SIG_CONN_RSP:      /* dcid, scid, result, status */
@@ -1091,7 +1146,8 @@ static void on_acl(host_t *h, const unsigned char *pkt, int len)
     pb = (int)(hdr >> 12) & 3;
     dlen = (int)le16(pkt + 2);
     l = link_by_handle(h, hdr);
-    if (!l || 4 + dlen > len) return;   /* not ours, or cut short */
+    if (!l) { h->fg_acl++; fg_note_handle(h, hdr); return; }     /* not ours: counted */
+    if (4 + dlen > len) return;         /* cut short */
 
     if (pb == 1) {                      /* continuation */
         if (!l->rx_need || l->rx_len + dlen > (int)sizeof l->rx) {
@@ -1116,6 +1172,72 @@ static void on_acl(host_t *h, const unsigned char *pkt, int len)
 /* ---- HCI events ----------------------------------------------------------- */
 
 static int is_banned(const host_t *h, const unsigned char *addr);
+
+static const unsigned char *link_identity(const link_t *l);
+
+/* Does a link that ended so say anything about its key? Only when the pad
+ * hung up, or security failed. A lost radio link (0x08 supervision timeout,
+ * 0x22 no answer, 0x3E never established), a pad switched off (0x15) and our
+ * own hanging up (0x16) say nothing. */
+static int key_suspect(int reason)
+{
+    switch (reason) {
+    case 0x0E:      /* rejected for security reasons */
+    case 0x13:      /* the pad hung up */
+    case 0x18:      /* pairing not allowed */
+    case 0x2F:      /* insufficient security */
+    case 0x3D:      /* MIC failure: the two keys differ */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* On a dedicated controller, a link ended (or was refused) before it was
+ * encrypted with its stored key. "Authentication failure" and "key missing"
+ * settle it: the pad has no such key any more. Some pads just hang up
+ * instead: after KEY_TRIES links in a row that end so, the key is taken as
+ * dead too, or the pad would call and fail for ever. With its record gone the
+ * pad's calls are turned down until it is paired again. */
+void key_failed(host_t *h, link_t *l, int reason)
+{
+    db_rec *r;
+
+    if (!h->dedicated || l->pairing || !l->key_sent || l->enc_on) return;
+    r = db_find(h, link_identity(l));
+    if (!r) return;
+    if (reason != 0x05 && reason != 0x06) {
+        if (l->auth_ok || !key_suspect(reason)) return;
+        l->key_sent = 0;                /* one link counts once: a failure, then its end */
+        if (++r->key_fails < KEY_TRIES) {
+            log_line("pad %s: the link ended before its key was accepted (reason %#04x, %d of %d)",
+                     addr_str(l->addr), reason, r->key_fails, KEY_TRIES);
+            return;
+        }
+    }
+    log_line("pad %s: its stored key no longer works, forgotten; put it in pairing mode to pair it again",
+             addr_str(l->addr));
+    db_forget(h, link_identity(l));
+}
+
+void key_worked(host_t *h, link_t *l)
+{
+    db_rec *r = db_find(h, link_identity(l));
+
+    if (r) r->key_fails = 0;
+}
+
+/* A link on a dedicated controller that no pad here owns (its setup was given
+ * up before it completed): closed, or that pad could not connect again. */
+void drop_unowned(host_t *h, unsigned handle)
+{
+    unsigned char p[3];
+
+    put16(p, handle & 0x0FFF);
+    p[2] = 0x13;
+    log_line("controller: link %#05x belongs to no pad here, closed", handle & 0x0FFF);
+    send_cmd(h, OP_DISCONNECT, p, 3);
+}
 
 static void send_io_cap_reply(host_t *h, const unsigned char *addr)
 {
@@ -1145,6 +1267,7 @@ static void pair_with(host_t *h, const unsigned char *rec)
         return;
     }
     l->pairing = 1;
+    l->called = 1;
     l->cod = (uint32_t)rec[8] | (uint32_t)rec[9] << 8 | (uint32_t)rec[10] << 16;
     memcpy(h->last_call, rec, sizeof h->last_call);
     if (!h->in_repage) h->repage_left = REPAGE_TRIES;      /* a new call gets its extra tries */
@@ -1324,6 +1447,11 @@ static void on_found(host_t *h, const unsigned char *rec, const unsigned char *e
 
     if (now_ms() >= h->pair_until) return;
     if (h->discovery_blocked || is_banned(h, rec)) return;          /* banned: not even looked at */
+    {
+        int k;
+        for (k = 0; k < h->n_native; k++)
+            if (memcmp(h->native[k], rec, 6) == 0) return;          /* the system's, this search */
+    }
     if (!profile_class_is_gamepad(cod)) {
         log_line("inquiry: %s class %06x is not a gamepad, ignored", addr_str(rec), (unsigned)cod);
         return;
@@ -1433,6 +1561,111 @@ static int inquiry_valid(const unsigned char *ev, int len)
     return 1;
 }
 
+static void reject_call(host_t *h, const unsigned char *addr, unsigned char reason)
+{
+    unsigned char p[7];
+
+    memcpy(p, addr, 6);
+    p[6] = reason;
+    send_cmd(h, OP_REJECT_CONNECTION, p, 7);
+}
+
+/* A failed Command Status names no pad, and two calls can be taken before the
+ * first status comes. The controller answers commands in order, so the pads
+ * whose accept has no status yet wait in a queue. */
+static void accept_sent(host_t *h, const unsigned char *addr)
+{
+    if (h->n_accept == ACCEPT_MAX) {    /* a status never came: the oldest goes */
+        memmove(h->accept_addr, h->accept_addr + 1, sizeof h->accept_addr[0] * (ACCEPT_MAX - 1));
+        h->n_accept--;
+    }
+    memcpy(h->accept_addr[h->n_accept++], addr, 6);
+}
+
+static void accept_status(host_t *h, int status)
+{
+    unsigned char a[6];
+    link_t *l;
+    int i;
+
+    if (!h->n_accept) return;
+    memcpy(a, h->accept_addr[0], 6);
+    memmove(h->accept_addr, h->accept_addr + 1, sizeof h->accept_addr[0] * (ACCEPT_MAX - 1));
+    h->n_accept--;
+    if (status == 0) return;
+    for (i = 0; i < h->n_accept; i++)
+        if (memcmp(h->accept_addr[i], a, 6) == 0) return;       /* it called again, and that call was taken too */
+    l = link_by_addr(h, a);
+    if (!l || l->connected || !l->accepted) return;
+    /* The call was gone before its answer: the pad calls again. */
+    log_line("pad %s: its call was gone before it could be taken (status %#04x)", addr_str(a), status);
+    l->accepted = 0;
+    if (!l->called) link_free(h, l);
+}
+
+/* A Connection Request on a dedicated controller: nobody else answers it, so
+ * every one gets its answer here. A paired pad is taken; a gamepad that calls
+ * during a pairing window is taken to pair (it still has this adapter as its
+ * host, and its record here is gone); anybody else is turned down. */
+static void answer_call(host_t *h, const unsigned char *ev)
+{
+    const unsigned char *a = ev + 2;
+    uint32_t cod = (uint32_t)ev[8] | (uint32_t)ev[9] << 8 | (uint32_t)ev[10] << 16;
+    db_rec *r = db_find(h, a);
+    link_t *l = link_by_addr(h, a);
+    unsigned char p[7];
+    int pairing;
+
+    if (ev[11] != 1) {                  /* an audio channel: not used */
+        memcpy(p, a, 6);
+        p[6] = 0x0D;
+        send_cmd(h, OP_REJECT_SYNC_CONN, p, 7);
+        return;
+    }
+    if (h->closing || (l && l->le) || (r && r->le)) {
+        reject_call(h, a, 0x0D);        /* limited resources */
+        return;
+    }
+    if (l && l->connected) {
+        /* The controller lets no one call over a link it still has. */
+        link_replaced(h, l);
+        l = NULL;
+        r = db_find(h, a);
+    }
+    pairing = !r && now_ms() < h->pair_until && profile_class_is_gamepad(cod) &&
+              !is_banned(h, a) && !h->discovery_blocked;
+    if (!l && !r && !pairing) {
+        static unsigned char last[6];
+        static long last_at;
+        if (memcmp(last, a, 6) != 0 || now_ms() - last_at > 30000) {
+            memcpy(last, a, 6);
+            last_at = now_ms();
+            log_line("incoming connection from %s (class %06x): not paired with this adapter, turned down",
+                     addr_str(a), (unsigned)cod);
+        }
+        reject_call(h, a, 0x0F);        /* unacceptable address */
+        return;
+    }
+    if (!l) {
+        l = link_new(h, a);
+        if (!l) {
+            reject_call(h, a, 0x0D);
+            return;
+        }
+        l->pairing = pairing;
+        if (pairing && h->inquiring) {
+            send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
+            h->inquiring = 0;
+        }
+    }
+    l->cod = cod;
+    l->accepted = 1;
+    memcpy(p, a, 6);
+    p[6] = 0x00;                        /* become central, as a host does */
+    if (send_cmd(h, OP_ACCEPT_CONNECTION, p, 7)) accept_sent(h, a);
+    log_line("pad %s: %s", addr_str(a), l->pairing ? "it calls while pairing: taken" : "reconnecting");
+}
+
 static void on_event(host_t *h, const unsigned char *ev, int len)
 {
     unsigned char p[32];
@@ -1496,6 +1729,10 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         break;
 
     case 0x04:  /* Connection Request: addr, class, link type */
+        if (h->dedicated) {
+            if (len >= 12) answer_call(h, ev);
+            break;
+        }
         if (len < 12 || ev[11] != 1) break;
         {
             db_rec *r = db_find(h, ev + 2);
@@ -1519,12 +1756,18 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                  * is being linked; once the pause ends, the next call starts another. */
                 /* Never while searching: the pause would blind the search for
                  * the pad being paired. */
-                if (h->hci.ops->yield && now_ms() >= h->pair_until && !h->pair_pending_s &&
+                if (h->hci.ops->yield && h->setup_done && !h->closing && now_ms() >= h->pair_until && !h->pair_pending_s &&
                     now_ms() - h->yield_at > T_YIELD) {
                     int k, linking = 0;
                     for (k = 0; k < HOST_MAX_PADS; k++)
                         if (h->links[k].used && !h->links[k].ready) linking = 1;
                     if (!linking) {
+                        /* With no pad of ours in use, ACL data is left too:
+                         * the link the system sets up then loses none of it.
+                         * A pad of ours in use keeps its data (it would freeze). */
+                        int ours = 0;
+                        for (k = 0; k < HOST_MAX_PADS; k++) if (h->links[k].used) ours = 1;
+                        if (h->hci.ops->yield_acl) h->hci.ops->yield_acl(h->hci.ctx, !ours);
                         h->yield_at = now_ms();
                         h->hci.ops->yield(h->hci.ctx, T_YIELD);
                     }
@@ -1541,9 +1784,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                  * one is let go and the call taken; it would otherwise wait
                  * unanswered and the pad stay dead until switched off. */
                 if (!l->connected || !l->ready || l->disconnecting) break;   /* still being set up: not this */
-                log_line("pad %s: calling again while its old link was still open here: that link is gone, taking the call",
-                         addr_str(ev + 2));
-                link_free(h, l);
+                link_replaced(h, l);
             }
         }
         l = link_new(h, ev + 2);
@@ -1560,6 +1801,25 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         break;
 
     case 0x03:  /* Connection Complete: status, handle, addr, type, enc */
+        if (h->dedicated) {
+            if (len < 13) break;
+            l = link_by_addr(h, ev + 5);
+            if (ev[2] == 0 && (!l || l->le)) {
+                drop_unowned(h, le16(ev + 3));
+                break;
+            }
+            /* Our call crossed with the pad's own, which was accepted: that
+             * one makes the link. */
+            if (ev[2] == 0x0B && l && l->called && l->accepted) {
+                l->called = 0;
+                break;
+            }
+        } else if (len >= 13 && !link_by_addr(h, ev + 5)) {
+            h->fg_ev[0x03]++;
+            fg_note_handle(h, le16(ev + 3));
+            log_line("foreign: Connection Complete for %s, status %#04x, handle %#05x (the system's, dropped here)",
+                     addr_str(ev + 5), ev[2], le16(ev + 3) & 0x0FFF);
+        }
         if (len < 13 || !(l = link_by_addr(h, ev + 5)) || l->connected) break;
         if (ev[2] != 0) {
             log_line("pad %s: connection failed (status %#04x)", addr_str(l->addr), ev[2]);
@@ -1576,6 +1836,16 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                 log_line("pad %s: no answer to the call; calling it again (%d more after this)",
                          addr_str(l->addr), h->repage_left);
             }
+            /* 0x0b: the controller already has a link to this pad, and it is
+             * not ours: the system connected it natively (a pad the PS5 knows,
+             * such as one in DualShock 4 mode). It is the system's: left alone
+             * for the rest of this search, not called again on every answer.
+             * A new search tries it again (it may come back in another mode). */
+            if (!h->dedicated && ev[2] == 0x0B && l->pairing && !l->le && !db_find(h, l->addr) && h->n_native < 8) {
+                memcpy(h->native[h->n_native++], l->addr, 6);
+                log_line("pad %s: already connected to the system (native pad), left alone for this search",
+                         addr_str(l->addr));
+            }
             link_free(h, l);
             break;
         }
@@ -1586,8 +1856,15 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         break;
 
     case 0x05:  /* Disconnection Complete: status, handle, reason */
+        if (!h->dedicated && len >= 6 && !link_by_handle(h, le16(ev + 3))) {
+            h->fg_ev[0x05]++;
+            fg_note_handle(h, le16(ev + 3));
+            log_line("foreign: Disconnection Complete, handle %#05x, reason %#04x (the system's, dropped here)",
+                     le16(ev + 3) & 0x0FFF, ev[5]);
+        }
         if (len < 6 || !(l = link_by_handle(h, le16(ev + 3)))) break;
         log_line("pad %s: disconnected (reason %#04x)", addr_str(l->addr), ev[5]);
+        key_failed(h, l, ev[5]);
         link_free(h, l);
         break;
 
@@ -1606,7 +1883,11 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
             h->pin_addr_set = 1;
             log_line("pad %s: it refused the PIN 0000; next time this console's address", addr_str(l->addr));
         }
-        if (!l->pairing) db_forget(h, l->addr);     /* the pad lost its key */
+        if (!h->dedicated) {
+            if (!l->pairing) db_forget(h, l->addr);     /* the pad lost its key */
+        } else {
+            key_failed(h, l, ev[2]);
+        }
         link_disconnect(h, l, "authentication failed");
         break;
 
@@ -1619,12 +1900,27 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         if (ev[2] == 0 && ev[5]) {
             l->enc_on = 1;
             l->auth_ok = 1;             /* encryption implies it */
+            key_worked(h, l);
+        } else if (h->dedicated && ev[2] != 0) {
+            log_line("pad %s: encryption failed (status %#04x)", addr_str(l->addr), ev[2]);
+            key_failed(h, l, ev[2]);
+            link_disconnect(h, l, "encryption failed");
         }
         break;
 
     case 0x30:  /* Encryption Key Refresh Complete: status, handle */
         if (len < 5 || !(l = link_by_handle(h, le16(ev + 3))) || !l->le) break;
         le_on_encryption(h, l, ev[2], ev[2] == 0);
+        break;
+
+    case 0x10:  /* Hardware Error: code */
+        /* The controller's firmware failed, and may have restarted: its links
+         * and settings are gone, and no other event says so. The transport is
+         * given up, to be opened and set up again from the start. A shared
+         * controller is the system's to look after. */
+        if (!h->dedicated || len < 3) break;
+        log_line("controller: hardware error %#04x: its links are lost, it has to be started again", ev[2]);
+        h->dead = 1;
         break;
 
     case 0x3E:  /* LE Meta */
@@ -1656,14 +1952,25 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
             le_on_create_status(h, ev[2]);
             break;
         }
+        if (len >= 6 && h->dedicated && le16(ev + 4) == OP_ACCEPT_CONNECTION) {
+            accept_status(h, ev[2]);
+            break;
+        }
         if (len < 6 || ev[2] == 0) break;
-        if (le16(ev + 4) == OP_CREATE_CONNECTION && ev[2] == 0x0B) report_existing_link(h);
+        if (!h->dedicated && le16(ev + 4) == OP_CREATE_CONNECTION && ev[2] == 0x0B) report_existing_link(h);
         if (le16(ev + 4) == OP_CREATE_CONNECTION || le16(ev + 4) == 0x200D) {
             int want_le = le16(ev + 4) == 0x200D;
             for (i = 0; i < HOST_MAX_PADS; i++) {
                 l = &h->links[i];
                 if (l->used && !l->connected && l->le == want_le &&
                     (l->pairing || want_le)) {
+                    if (h->dedicated && !want_le) {
+                        if (!l->called) continue;           /* the pad's own call, not ours */
+                        if (ev[2] == 0x0B && l->accepted) { /* crossed with it: that one makes the link */
+                            l->called = 0;
+                            continue;
+                        }
+                    }
                     if (!want_le && ev[2] == 0x0b && h->turned_down < TURNDOWN_TRIES) {
                         /* Usually the pad itself is calling the console: it
                          * thinks it is still linked from an earlier session,
@@ -1716,7 +2023,11 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         for (i = 0; i < ev[2] && 3 + i * 4 + 4 <= len; i++) {
             int done = (int)le16(ev + 3 + i * 4 + 2);
             l = link_by_handle(h, le16(ev + 3 + i * 4));
-            if (l) pool_done(pool_of(h, l), done);
+            if (l) {
+                pool_done(pool_of(h, l), done);
+                l->acl_out = done < l->acl_out ? l->acl_out - done : 0;
+            }
+            else { h->fg_ev[0x13] += done; fg_note_handle(h, le16(ev + 3 + i * 4)); }
         }
         break;
 
@@ -1747,6 +2058,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                 memcpy(p, ev + 2, 6);
                 memcpy(p + 6, r->key, 16);
                 send_cmd(h, OP_LINK_KEY_REPLY, p, 22);
+                link_by_addr(h, ev + 2)->key_sent = 1;
             } else {
                 send_cmd(h, OP_LINK_KEY_NEG_REPLY, ev + 2, 6);
                 l = link_by_addr(h, ev + 2);
@@ -2057,14 +2369,24 @@ void host_poll(host_t *h, int timeout_ms)
 
     pump(h, timeout_ms);
     now = now_ms();
+    if (!h->dedicated && now >= h->fg_log_at) {          /* the system's traffic dropped here, once a minute if any */
+        long sum = h->fg_acl + h->fg_ev[0x03] + h->fg_ev[0x05] + h->fg_ev[0x13];
+        h->fg_log_at = now + 60000;
+        if (sum != h->fg_sum_logged) {
+            h->fg_sum_logged = sum;
+            log_line("foreign: dropped so far: %ld ACL packets, %ld completed-packet credits, %ld connection and "
+                     "%ld disconnection events; handles seen %#010x", h->fg_acl, h->fg_ev[0x13], h->fg_ev[0x03],
+                     h->fg_ev[0x05], h->fg_handles);
+        }
+    }
     /* Event reads: all of them while pairing or waiting for a reply; while
      * idle, as many as the dialog mode says (all, unless changed). */
     if (!h->dead) {
-        int busy = pairing_busy(h, now) || now < h->full_reads_until;
+        int busy = h->dedicated || pairing_busy(h, now) || now < h->full_reads_until;
         reads_for(h, busy ? HOST_EV_READS : g_tune.idle_reads);
     }
     /* First of all, so that what follows sees any event its replies brought. */
-    if (!h->dead && !yielding(h, now)) {
+    if (!h->dedicated && !h->dead && !yielding(h, now)) {
         if (radio_wanted(h, now)) {
             if (now >= h->ps_check_at) {
                 h->ps_check_at = now + (pairing_busy(h, now) ? T_PS_CHECK : T_PS_CHECK_IDLE);
@@ -2160,6 +2482,7 @@ int host_pair(host_t *h, int seconds)
 
     /* A fresh request or cancellation must not inherit an old candidate. */
     h->defer_at = 0;
+    h->n_native = 0;                    /* a pad the system held may come back in another mode */
     h->collision_blocked = 0;
     h->turned_down = 0;
     h->fresh_left = FRESH_LINK_TRIES;
@@ -2218,6 +2541,8 @@ int host_connected(const host_t *h, int slot)
 int host_paired_count(const host_t *h) { return h->ndb; }
 
 int host_transport_lost(const host_t *h) { return h->dead; }
+
+int host_pad_returning(const host_t *h) { return h && h->returning; }
 
 /* Seconds left of the pause for the system (a call that was not ours,
  * usually the DualSense coming back), 0 if none. */
@@ -2314,8 +2639,8 @@ int host_forget_all(host_t *h)
 {
     int n = h->ndb;
 
-    if (!n) return 0;
-    h->ndb = 0;
+    if (!n && !h->nother) return 0;
+    h->ndb = h->nother = 0;
     memset(h->db, 0, sizeof h->db);
     db_save(h);
     log_line("store: %d paired pad(s) forgotten, the session starts clean", n);
@@ -2334,9 +2659,10 @@ int hci_sync(host_t *h, unsigned op, const void *p, int plen)
     for (attempt = 1; attempt <= 3; attempt++) {
         long deadline = now_ms() + (attempt == 3 ? 3000 : 1000);
 
+        if (h->dead) return 0;
         h->cc_op = 0;
         if (!send_cmd(h, op, p, plen)) return 0;
-        while (h->cc_op != op && now_ms() < deadline) pump(h, 20);
+        while (h->cc_op != op && !h->dead && now_ms() < deadline) pump(h, 20);
         if (h->cc_op == op) return h->cc_len > 5 && h->cc[5] == 0;
     }
     log_line("command %#06x: no reply", op);
@@ -2427,17 +2753,21 @@ static int setup(host_t *h)
     log_line("controller: %d ACL buffers of %u bytes", h->br.max, h->acl_mtu);
 
     if (!g_tune.mask_conn) mask[0] = 0xFF;
-    if (!hci_sync(h, OP_SET_EVENT_MASK, mask, 8)) return 0;
-    h->mask_set = 1;
+    log_line("controller: setup writes mask %d, ssp %d, scan %d, le %d (settings hci_*)",
+             g_tune.hci_mask, g_tune.hci_ssp, g_tune.hci_scan, g_tune.hci_le);
+    if (g_tune.hci_mask) {
+        if (!hci_sync(h, OP_SET_EVENT_MASK, mask, 8)) return 0;
+        h->mask_set = 1;
+    }
     if (g_tune.mask_conn)
         log_line("controller: calls to the console left to the system (event mask without Connection Request)");
-    if (!hci_sync(h, OP_READ_SSP_MODE, NULL, 0) || h->cc_len < 7 || h->cc[6] != 1) {
+    if (g_tune.hci_ssp && (!hci_sync(h, OP_READ_SSP_MODE, NULL, 0) || h->cc_len < 7 || h->cc[6] != 1)) {
         if (!hci_sync(h, OP_WRITE_SSP_MODE, one, 1)) return 0;
         log_line("controller: Simple Pairing turned on");
     }
     if (!hci_sync(h, OP_READ_SCAN_ENABLE, NULL, 0) || h->cc_len < 7) return 0;
     h->scan_orig = h->cc[6];
-    if (!(h->scan_orig & 0x02)) {
+    if (g_tune.hci_scan && !(h->scan_orig & 0x02)) {
         scan[0] = (unsigned char)(h->scan_orig | 0x02);
         if (!hci_sync(h, OP_WRITE_SCAN_ENABLE, scan, 1)) return 0;
         h->scan_set = scan[0];
@@ -2447,7 +2777,57 @@ static int setup(host_t *h)
     if (hci_sync(h, OP_READ_BD_ADDR, NULL, 0) && h->cc_len >= 12) memcpy(h->bdaddr, h->cc + 6, 6);
     log_line("controller address %s", addr_str(h->bdaddr));
     chip_report(h);
+    if (g_tune.hci_le) le_setup(h);
+    return 1;
+}
+
+/* Sends one of the settings a dedicated controller can do without. */
+static void set_optional(host_t *h, const char *name, unsigned op, const void *p, int plen)
+{
+    if (!hci_sync(h, op, p, plen)) log_line("controller: %s not accepted", name);
+}
+
+/* Prepares a dedicated controller from scratch: nothing on it belongs to
+ * anybody else, so it is reset and everything the host relies on is written.
+ * The g_tune settings for sharing the chip have no say here. The paired pads
+ * are loaded before page scan opens, so the first call finds them. */
+static int setup_dedicated(host_t *h)
+{
+    static const unsigned char mask[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };
+    static const unsigned char one[1] = { 1 }, eir[1] = { 2 }, scan[1] = { 0x02 };
+    static const unsigned char cod[3] = { 0x04, 0x01, 0x00 };       /* computer, desktop */
+    static const unsigned char policy[2] = { 0x05, 0x00 };          /* role switch and sniff */
+    static const unsigned char le_host[2] = { 1, 0 };
+    static const unsigned char ps[4] = { PS_PAIR_INTERVAL & 0xFF, PS_PAIR_INTERVAL >> 8, PS_PAIR_WINDOW, 0 };
+    static const unsigned char name[248] = "AnyPad";
+
+    h->scan_orig = h->scan_set = -1;
+    h->reads_now = HOST_EV_READS;
+    if (!hci_sync(h, OP_RESET, NULL, 0)) return 0;
+    if (!hci_sync(h, OP_READ_BUFFER_SIZE, NULL, 0) || h->cc_len < 13) return 0;
+    h->acl_mtu = le16(h->cc + 6);
+    h->br.credits = h->br.max = (int)le16(h->cc + 9);
+    log_line("controller: dedicated, reset; %d ACL buffers of %u bytes", h->br.max, h->acl_mtu);
+    /* The address is part of every pairing: without it none can be told apart. */
+    if (!hci_sync(h, OP_READ_BD_ADDR, NULL, 0) || h->cc_len < 12) return 0;
+    memcpy(h->bdaddr, h->cc + 6, 6);
+    log_line("controller address %s", addr_str(h->bdaddr));
+    db_load(h);
+    chip_read(h, "version", 0x1001, NULL, 0);
+
+    if (!hci_sync(h, OP_SET_EVENT_MASK, mask, 8)) return 0;
+    if (!hci_sync(h, OP_WRITE_SSP_MODE, one, 1)) return 0;
+    /* Extended answers: a DualSense is told apart by them. */
+    set_optional(h, "extended inquiry results", OP_WRITE_INQUIRY_MODE, eir, 1);
+    set_optional(h, "local name", OP_WRITE_LOCAL_NAME, name, (int)sizeof name);
+    set_optional(h, "class of device", OP_WRITE_CLASS_OF_DEV, cod, 3);
+    set_optional(h, "link policy", OP_WRITE_LINK_POLICY, policy, 2);
+    set_optional(h, "page scan activity", OP_WRITE_PAGE_SCAN_ACT, ps, 4);
+    set_optional(h, "LE host support", OP_WRITE_LE_HOST, le_host, 2);
     le_setup(h);
+    if (!hci_sync(h, OP_WRITE_SCAN_ENABLE, scan, 1)) return 0;
+    if (h->dead) return 0;              /* it failed during the last steps */
+    log_line("controller: page scan on: paired pads reconnect by themselves");
     return 1;
 }
 
@@ -2458,10 +2838,21 @@ static void restore(host_t *h)
     static const unsigned char mask_all[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };
     unsigned char scan[1];
 
-    if (!yielding(h, now_ms())) {
-        page_scan_restore(h);
-        if (h->mask_set && hci_sync(h, OP_SET_EVENT_MASK, mask_all, 8)) h->mask_set = 0;
+    h->closing = 1;
+    if (h->dedicated) {
+        /* Nothing of anybody else's to put back: a reset leaves it quiet, with
+         * no scan, search or link that nobody would answer for. */
+        hci_sync(h, OP_RESET, NULL, 0);
+        return;
     }
+    if (yielding(h, now_ms()) && h->hci.ops->yield) {
+        /* The replies below need our reads: the pause ends first, or the chip
+         * would stay as AnyPad set it (page scan, mask). */
+        h->hci.ops->yield(h->hci.ctx, 0);
+        h->yield_at = 0;
+    }
+    page_scan_restore(h);
+    if (h->mask_set && hci_sync(h, OP_SET_EVENT_MASK, mask_all, 8)) h->mask_set = 0;
     le_shutdown(h);
     if (h->scan_set < 0) return;
     if (hci_sync(h, OP_READ_SCAN_ENABLE, NULL, 0) && h->cc_len >= 7 && h->cc[6] == h->scan_set) {
@@ -2491,13 +2882,16 @@ host_t *host_open(hci_t hci, const char *db_path, const host_events *ev)
         int dir = slash ? (int)(slash - db_path) : 1;
         snprintf(h->ban_path, sizeof h->ban_path, "%.*s/ban.txt", dir, slash ? db_path : ".");
     }
-    db_load(h);
+    h->dedicated = hci.ops->dedicated && hci.ops->dedicated(hci.ctx) == 1;
+    if (!h->dedicated) db_load(h);      /* else by setup_dedicated(), once the adapter's address is known */
     ban_load(h);
     h->last_rx = now_ms();
-    if (!setup(h)) {
+    if (!(h->dedicated ? setup_dedicated(h) : setup(h))) {
         free(h);
         return NULL;
     }
+    h->setup_done = 1;
+    if (h->dedicated) return h;
     /* An earlier run that was cut off may have left a search going on the
      * chip, which then refuses ours ("command disallowed") for a while. Ending
      * a search that is not running is harmless. */
@@ -2511,6 +2905,7 @@ void host_close(host_t *h)
     long deadline;
 
     if (!h) return;
+    if (h->dedicated) h->closing = 1;   /* a pad calling now is turned down */
     for (i = 0; i < HOST_MAX_PADS; i++) {
         if (!h->links[i].used) continue;
         if (h->dead) link_free(h, &h->links[i]);    /* nothing to tell the pad */
@@ -2545,6 +2940,7 @@ int host_tune_set(host_t *h, const char *name, long v)
         if (h) h->ps_check_at = 0;
     } else if (strcmp(name, "mask_conn") == 0 && (v == 0 || v == 1)) {
         unsigned char mask[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };
+        if (h && h->dedicated) return 0;        /* its calls are nobody else's */
         if (v) mask[0] = 0xF7;
         if (h && (h->dead || !hci_sync(h, OP_SET_EVENT_MASK, mask, 8))) {
             log_line("dialog: mask_conn %ld not confirmed by the controller", v);
@@ -2561,6 +2957,14 @@ int host_tune_set(host_t *h, const char *name, long v)
         if (h && h->hci.ops->event_len) h->hci.ops->event_len(h->hci.ctx, (int)v);
     } else if (strcmp(name, "trace") == 0 && (v == 0 || v == 1)) {
         g_tune.trace = (int)v;
+    } else if (strcmp(name, "hci_mask") == 0 && (v == 0 || v == 1)) {
+        g_tune.hci_mask = (int)v;
+    } else if (strcmp(name, "hci_ssp") == 0 && (v == 0 || v == 1)) {
+        g_tune.hci_ssp = (int)v;
+    } else if (strcmp(name, "hci_scan") == 0 && (v == 0 || v == 1)) {
+        g_tune.hci_scan = (int)v;
+    } else if (strcmp(name, "hci_le") == 0 && (v == 0 || v == 1)) {
+        g_tune.hci_le = (int)v;
     } else {
         return 0;
     }

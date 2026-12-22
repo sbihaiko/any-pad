@@ -33,6 +33,10 @@ typedef struct {
                                    controller: LE Create Connection is refused (0x0c) until
                                    it is cancelled this many times (it starts again after
                                    each cancel but the last) */
+    int dedicated;              /* the controller is the host's alone (hci_ops.dedicated) */
+    int hangs_up;               /* given a key that is not its own, drops the link with this
+                                   reason and no encryption result comes; 0: it fails */
+    int enc_status;             /* ... with this status (0: 0x06, key missing) */
     unsigned seed;
 } sim_le_pad;
 
@@ -43,6 +47,7 @@ long      sim_le_now(void);
 
 void sim_le_power_off(sim_le_t *s);     /* drops the link, stops advertising */
 void sim_le_power_on(sim_le_t *s);      /* advertises again, new private address */
+void sim_le_forget(sim_le_t *s);        /* the pad loses its bond */
 void sim_le_set_report(sim_le_t *s, const uint8_t *v, int n);
 void sim_le_inject_acl(sim_le_t *s, unsigned cid, const uint8_t *d, int n);
 void sim_le_inject_event(sim_le_t *s, uint8_t code, const uint8_t *p, int n);
@@ -56,6 +61,7 @@ int  sim_le_blob_reads(const sim_le_t *s);
 int  sim_le_identity(const sim_le_t *s);        /* the host's identity was received */
 int  sim_le_creates(const sim_le_t *s);         /* LE Create Connection commands */
 int  sim_le_cancels(const sim_le_t *s);         /* LE Create Connection Cancel commands */
+int  sim_le_unowned(const sim_le_t *s);         /* Disconnect commands for handles that are not the pad's */
 const char *sim_le_error(const sim_le_t *s);    /* what the pad found wrong */
 
 #endif
